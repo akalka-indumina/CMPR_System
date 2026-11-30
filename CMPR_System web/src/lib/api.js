@@ -81,3 +81,11 @@ export async function openEvidence(complaintId, evidence) {
     throw error;
   }
 }
+
+// Station accounts: which officer is working at the station account right now?
+export const fetchSession = () => request('/api/auth/session');
+export const verifyOfficer = (email, password) => request('/api/auth/verify-officer', { method: 'POST', body: { email, password } }).then(result => result.officer);
+export const clearOfficer = () => request('/api/auth/verify-officer', { method: 'DELETE' });
+
+// Audit log: the server writes it, the Super Administrator can only read it.
+export const fetchAudit = () => request('/api/audit').then(result => result.logs);

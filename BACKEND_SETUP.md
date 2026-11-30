@@ -147,3 +147,37 @@ New MongoDB collections: `complaintEvidence`, `sessions`, `counters` (complaint 
 * Restart the server (`npm run dev:all`). No new npm packages are needed.
 * Everybody must **sign in again** (old browser sessions have no token).
 * ID photos for registrations are now viewable only by a signed-in administrator.
+
+---
+
+## Officer verification at the station account (new)
+
+Signing in with the station ID and password is no longer enough to work. Right after sign-in a popup asks the officer for **their own police email and password**.
+
+1. `POST /api/auth/verify-officer` checks the officer's email + password (same PBKDF2 hashes as normal login). A wrong email or password gives *"Email or password is incorrect."*
+2. Only then does it check that the officer's `stationCode` equals the station account's `stationCode`. If not: *"<name> is not registered at <station> police station. Access denied."*
+3. On success the officer is saved on the **session** (collection `sessions`, field `officer`). No new collections.
+4. Until then the server answers **403** on the complaint routes (list, actions, evidence) for that station session, so the lock is enforced by the server, not only by the popup.
+
+Extra: `GET /api/auth/session` (restores the officer after a page reload), `DELETE /api/auth/verify-officer` (the **Switch officer** link in the header). Station actions are written in the complaint history and audit log with the officer's name, e.g. `Accepted ... (by Dharme)`. 10 wrong attempts in 15 minutes blocks further tries.
+
+Requirements: the officer needs an active officer account (email + password) created by the Super Administrator, and the officer's station must be the same as the station account's. Restart the server and sign in again after updating. No new npm packages.
+
+---
+
+## Audit log (new) - Super Administrator > Audit Logs
+
+The audit log is now written **by the server** into its own MongoDB collection `auditLogs`. It is append-only: the server only inserts, there is no edit/delete route, the browser can no longer write to it (it is not part of `/api/data` any more), and every entry stores a hash of the previous one. The Super Administrator can only read it (`GET /api/audit`). `GET /api/audit/verify` (admin) checks the chain and tells you if any entry was changed or removed directly in the database.
+
+Columns: Activity ID, User, Role, Action, Description, Date and time (Sri Lanka time, `YYYY-MM-DD HH:mm`). The User column shows the **NIC / ID number** for citizens, the **email** for the Super Administrator, the **Account ID** for station accounts and the **Officer ID** for officers.
+
+What is recorded
+| Area | Recorded |
+|---|---|
+| Sign-in | Super Administrator, Station account, Police officer. When an officer verifies at a station account: `Officer Dharme logged in`. **Citizen sign-ins are not recorded.** |
+| Complaints | submitted, evidence added, accepted, info requested, rejected, assigned, closed, returned, investigation update, investigation completed (station actions name the officer: `(by Dharme)`) |
+| Accounts | station account / officer created, updated, activated, deactivated, deleted; police stations added or changed |
+| Profile and security | name / phone / address / photo changes, email changed, password changed (by any role; the new email or password is never written to the log) |
+| Registrations | submitted, resubmitted, approved, rejected |
+
+Old entries of the previous browser-written audit list are copied into the new log once, the first time the server starts. Restart the server after updating.
