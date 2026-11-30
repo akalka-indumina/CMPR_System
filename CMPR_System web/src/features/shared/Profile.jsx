@@ -1,4 +1,3 @@
-
 import { useState } from 'react';
 import { h } from '../../lib/h';
 import { Card, Fld, Pg } from '../../components/ui/Primitives';
@@ -8,8 +7,8 @@ export function Profile({ S }) {
   const isStation = S.role === 'station';
   const u = isStation ? (S.ACC.find(account => account.id === S.user.id) || S.user) : S.user;
 
-  // View mode is the default
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [d, setD] = useState({ ...u });
 
   const fields = isStation ? [
@@ -17,19 +16,19 @@ export function Profile({ S }) {
     ['station', 'Police Station'],
     ['district', 'District'],
     ['tel', 'Contact Number'],
-    ['email', 'Email Address']
+    ['email', 'Email Address'],
   ] : [
     ['name', 'Full Name'],
     ...(S.role === 'citizen'
       ? [
           ['identityNumber', 'Identity Document Number'],
-          ...(u.district ? [['district', 'District']] : [])
+          ...(u.district ? [['district', 'District']] : []),
         ]
       : [['id', 'Account ID']]
     ),
     ['email', 'Email Address'],
     ['tel', 'Phone Number'],
-    ['addr', 'Address']
+    ['addr', 'Address'],
   ];
 
   const startEditing = () => {
@@ -42,62 +41,49 @@ export function Profile({ S }) {
     setEditing(false);
   };
 
-  // Upload profile photo
-  const handlePhoto = (event) => {
+  const handlePhoto = event => {
     const file = event.target.files[0];
-
     if (!file) return;
-
     if (!file.type.startsWith('image/')) {
       S.toast('Please select a valid image', 'err');
       return;
     }
-
     if (file.size > 2 * 1024 * 1024) {
       S.toast('Image must be smaller than 2 MB', 'err');
       return;
     }
-
     const reader = new FileReader();
-
     reader.onload = () => {
-      setD(prev => ({
-        ...prev,
-        photo: reader.result
-      }));
+      setD(prev => ({ ...prev, photo: reader.result }));
     };
-
     reader.readAsDataURL(file);
   };
 
-  // Save changes
-  const saveProfile = () => {
+  const saveProfile = async () => {
     if (!d.name?.trim()) {
       S.toast('Full name is required', 'err');
       return;
     }
-
     if (!/^\S+@\S+\.\S+$/.test(d.email || '')) {
       S.toast('Enter a valid email address', 'err');
       return;
     }
-    if (S.USERS.some(account => account.role !== 'station' && account.profileId !== u.id
-      && account.email.toLowerCase() === d.email.trim().toLowerCase())) {
-      S.toast('Another account already uses this email address', 'err');
-      return;
+    setSaving(true);
+    try {
+      await S.setProfile({
+        ...d,
+        name: d.name.trim(),
+        email: d.email.trim(),
+      });
+      setEditing(false);
+      S.toast('Profile updated successfully');
+    } catch (error) {
+      S.toast(error instanceof Error ? error.message : 'Profile could not be updated.', 'err');
+    } finally {
+      setSaving(false);
     }
-
-    S.setProfile({
-      ...d,
-      name: d.name.trim(),
-      email: d.email.trim()
-    });
-
-    setEditing(false);
-    S.toast('Profile updated successfully');
   };
 
-  // Clear editable fields (not saved until Save Profile)
   const clearFields = () => {
     setD(prev => ({
       ...prev,
@@ -105,7 +91,7 @@ export function Profile({ S }) {
       email: '',
       tel: '',
       addr: '',
-      photo: ''
+      photo: '',
     }));
   };
 
@@ -121,7 +107,7 @@ export function Profile({ S }) {
     citizen: 'Citizen',
     officer: 'Police Officer',
     station: 'Police Station Account',
-    admin: 'System Administrator'
+    admin: 'System Administrator',
   };
 
   return h`
@@ -143,7 +129,6 @@ export function Profile({ S }) {
 
     <div className="max-w-4xl mx-auto space-y-5">
 
-      <!-- Profile header -->
       <${Card}>
         <div className="flex flex-col sm:flex-row items-center gap-5">
 
@@ -203,7 +188,6 @@ export function Profile({ S }) {
         </div>
       <//>
 
-      <!-- Personal details -->
       <${Card} t="Personal Information">
 
         ${
@@ -216,20 +200,9 @@ export function Profile({ S }) {
                       <input
                         className=${INP}
                         type="text"
-                        disabled=${k === 'id' ||
-                          k === 'identityNumber' ||
-                          k === 'district'}
-                        value=${
-                          d[k] ||
-                          (k === 'identityNumber' ? d.nic : '') ||
-                          ''
-                        }
-                        onChange=${event =>
-                          setD(prev => ({
-                            ...prev,
-                            [k]: event.target.value
-                          }))
-                        }
+                        disabled=${k === 'id' || k === 'identityNumber' || k === 'district'}
+                        value=${d[k] || (k === 'identityNumber' ? d.nic : '') || ''}
+                        onChange=${event => setD(prev => ({ ...prev, [k]: event.target.value }))}
                       />
                     <//>
                   `)}
@@ -241,9 +214,10 @@ export function Profile({ S }) {
                   <button
                     type="button"
                     className=${B1}
+                    disabled=${saving}
                     onClick=${saveProfile}
                   >
-                    Save Profile
+                    ${saving ? 'Saving...' : 'Save Profile'}
                   </button>
 
                   <button
@@ -274,11 +248,7 @@ export function Profile({ S }) {
                       </p>
 
                       <p className="text-sm font-medium break-words">
-                        ${
-                          d[k] ||
-                          (k === 'identityNumber' ? d.nic : '') ||
-                          'Not provided'
-                        }
+                        ${d[k] || (k === 'identityNumber' ? d.nic : '') || 'Not provided'}
                       </p>
                     </div>
                   `)}

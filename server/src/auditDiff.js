@@ -1,7 +1,7 @@
 // auditDiff.js - works out WHAT CHANGED when the browser saves the shared data (PUT /api/data)
 // and turns it into short audit entries. Pure functions (no database), easy to test.
 // The actor is the person making the request (known from the login token), never taken from the browser.
-import { ROLE_LABEL, userRefFor } from './auditLog.js';
+import { ROLE_LABEL, userRefFor } from './roles.js';
 import { isDeepStrictEqual } from 'node:util';
 
 const LABELS = {

@@ -1,72 +1,84 @@
 // index.js - starts the Express server and defines the URLs ("routes") React talks to.
-import 'dotenv/config';
 import express from 'express';
+import { config } from './config.js';
 import { connectDb, getDb } from './db.js';
 import {
   deleteDocuments, getDocuments, initialize, readAll, saveAll, saveDocuments, validateData,
 } from './store.js';
-import { authenticate, authRouter, requireAuth } from './auth.js';
+import { authRouter, requireAuth } from './auth.js';
 import { complaintRouter } from './complaintRoutes.js';
-import { checkDataWrite } from './dataGuard.js';
+import { appRouter } from './adminRoutes.js';
+import { checkDataWrite, mergePreservedCredentials, scopeDataForRole } from './dataGuard.js';
 import { actorFromAuth, importLegacyAudit, listAudit, logMany, verifyChain } from './auditLog.js';
 import { describeChanges } from './auditDiff.js';
 import { PROFILE_COLLECTIONS } from './roles.js';
-
-const PORT = process.env.PORT || 5000;
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
-const MONGODB_DB = process.env.MONGODB_DB || 'cmpr';
+import {
+  createCorsMiddleware, createCsrfMiddleware, createRateLimiter, securityHeaders, validateRegistrationDocuments,
+} from './security.js';
 
 const app = express();
-app.use(express.json({ limit: '25mb' })); // lets us read JSON sent by React (ID photos are big)
+app.disable('x-powered-by');
+app.use(securityHeaders);
+app.use(createCorsMiddleware(config.corsOrigins));
+app.use(createCsrfMiddleware(config.corsOrigins));
+app.use(express.json({ limit: '2mb' }));
 
 // Express 4 needs this small helper so errors inside async routes reach our error handler.
 const route = handler => (req, res, next) => handler(req, res, next).catch(next);
 const fail = (res, status, message) => res.status(status).json({ error: message });
 
-// --- Check that the server is alive: open http://localhost:5000/api/health ---
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+// --- Check that the server is alive: open http://localhost:<PORT>/api/health ---
+app.get('/api/health', (req, res) => res.json({ ok: true, version: config.appVersion }));
 
-// --- Login / logout (sessions are stored in MongoDB) ---
+// --- Login / logout / password change (sessions & rate limits stored in MongoDB) ---
 app.use('/api/auth', authRouter);
 
 // --- Complaints (role-filtered) and their evidence files ---
 app.use('/api/complaints', complaintRouter);
 
-// --- App data (users, stations, officers, notifications, ...) ---
-app.get('/api/data', route(async (req, res) => {
+// --- Per-record routes (settings, station accounts, officers, stations, profile, notifications, registrations) ---
+app.use('/api', appRouter);
+
+// --- App data (authenticated, role-scoped, password hashes always stripped) ---
+app.get('/api/data', requireAuth(), route(async (req, res) => {
   const data = await readAll();
-  if (!data) return fail(res, 404, 'Database is empty.'); // React then sends the initial application data
-  res.json({ data });
+  if (!data) return fail(res, 404, 'Database is empty.');
+  const scoped = scopeDataForRole(req.auth, data);
+  res.json({ data: scoped });
 }));
 
-app.post('/api/data', route(async (req, res) => { // "first run" - initialize an empty database
+app.post('/api/data', requireAuth(['admin']), route(async (req, res) => {
   const problem = validateData(req.body?.data);
   if (problem) return fail(res, 400, problem);
-  res.json({ data: await initialize(req.body.data) });
+  const initialized = await initialize(req.body.data);
+  res.json({ data: scopeDataForRole(req.auth, initialized) });
 }));
 
 // One save at a time, so the "what changed" comparison below is always against the latest saved data.
 let saveLock = Promise.resolve();
 const exclusive = task => { const run = saveLock.then(task); saveLock = run.catch(() => {}); return run; };
 
-app.put('/api/data', route(async (req, res) => { // save changes
-  const problem = validateData(req.body?.data);
-  if (problem) return fail(res, 400, problem);
+app.put('/api/data', requireAuth(['admin']), route(async (req, res) => {
   const result = await exclusive(async () => {
-    // Only a Super Administrator may change accounts/stations/officers; others only their own profile.
     const current = await readAll();
-    const auth = await authenticate(req);
-    const denied = current ? checkDataWrite(auth, current, req.body.data) : null;
-    if (denied) return { denied };
-    await saveAll(req.body.data);
-    if (current) { // the SERVER records what changed and who did it (the browser cannot write the audit log)
-      const actor = auth && { ...actorFromAuth(auth), profileCollection: PROFILE_COLLECTIONS[auth.role], profileId: auth.profile.id };
-      await logMany(describeChanges(current, req.body.data, actor));
+    const merged = current ? mergePreservedCredentials(current, req.body?.data) : req.body?.data;
+    const problem = validateData(merged);
+    if (problem) return { status: 400, error: problem };
+    const denied = current ? checkDataWrite(req.auth, current, merged) : null;
+    if (denied) return { status: 403, error: denied };
+    await saveAll(merged);
+    if (current) {
+      const actor = {
+        ...actorFromAuth(req.auth),
+        profileCollection: PROFILE_COLLECTIONS[req.auth.role],
+        profileId: req.auth.profile.id,
+      };
+      await logMany(describeChanges(current, merged, actor));
     }
-    return {};
+    return { data: scopeDataForRole(req.auth, merged) };
   });
-  if (result.denied) return fail(res, 403, result.denied);
-  res.json({ data: req.body.data });
+  if (result.error) return fail(res, result.status, result.error);
+  res.json({ data: result.data });
 }));
 
 // --- Audit log: Super Administrator can only READ it ---
@@ -77,29 +89,41 @@ app.get('/api/audit/verify', requireAuth(['admin']), route(async (req, res) => {
   res.json(await verifyChain());
 }));
 
-// --- ID document photos sent with a citizen registration ---
+// --- ID document photos sent with a citizen registration (admin-only access) ---
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
-const IMAGE_PATTERN = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/;
-const MAX_IMAGE_LENGTH = 7 * 1024 * 1024;
+const documentUploadLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  maxAttempts: 20,
+  getCollection: () => getDb().collection('rateLimits'),
+});
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const validDocuments = documents => isObject(documents)
-  && Object.values(documents).every(doc => isObject(doc)
-    && typeof doc.name === 'string' && typeof doc.type === 'string'
-    && typeof doc.dataUrl === 'string' && doc.dataUrl.length <= MAX_IMAGE_LENGTH
-    && IMAGE_PATTERN.test(doc.dataUrl));
-
-app.get('/api/documents/:id', requireAuth(['admin']), route(async (req, res) => { // only admins may view ID photos
+app.get('/api/documents/:id', requireAuth(['admin']), route(async (req, res) => {
   if (!ID_PATTERN.test(req.params.id)) return fail(res, 400, 'Invalid application ID.');
   const documents = await getDocuments(req.params.id);
   if (!documents) return fail(res, 404, 'Registration documents are not available.');
   res.json({ documents });
 }));
 
-app.post('/api/documents/:id', route(async (req, res) => {
+// Public registration uploads documents atomically inside POST /api/registrations.
+// Direct POST /api/documents/:id is restricted to authenticated Super Administrators only.
+app.post('/api/documents/:id', requireAuth(['admin']), express.json({ limit: '20mb' }), route(async (req, res) => {
   if (!ID_PATTERN.test(req.params.id)) return fail(res, 400, 'Invalid application ID.');
-  if (!validDocuments(req.body?.documents)) return fail(res, 400, 'Invalid registration document payload.');
-  if (await getDocuments(req.params.id)) return fail(res, 409, 'Documents were already uploaded for this application.');
+  const rateKey = `doc|${req.ip}|${req.auth.user.id}`;
+  if (await documentUploadLimiter.isBlocked(rateKey)) {
+    return fail(res, 429, 'Too many upload attempts. Please try again later.');
+  }
+  const application = await getDb().collection('registrationApplications').findOne({ _id: req.params.id });
+  if (!application || !['Pending Review', 'Resubmitted'].includes(application.status)) {
+    await documentUploadLimiter.recordFailure(rateKey);
+    return fail(res, 404, 'Pending registration application not found.');
+  }
+  if (!validateRegistrationDocuments(req.body?.documents, application.documentSlots)) {
+    await documentUploadLimiter.recordFailure(rateKey);
+    return fail(res, 400, 'Invalid registration document payload.');
+  }
+  if (await getDocuments(req.params.id)) {
+    return fail(res, 409, 'Documents were already uploaded for this application.');
+  }
   await saveDocuments(req.params.id, req.body.documents);
   res.json({ saved: true });
 }));
@@ -119,17 +143,25 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
 });
 
 try {
-  await connectDb(MONGODB_URI, MONGODB_DB);
-  console.log(`Connected to MongoDB (database "${MONGODB_DB}")`);
+  await connectDb(config.mongodbUri, config.mongodbDb);
+  console.log(`Connected to MongoDB (database "${config.mongodbDb}")`);
   const db = getDb();
-  await Promise.all([ // indexes: faster lookups + sessions delete themselves when they expire
+  await Promise.all([
     db.collection('complaints').createIndex({ stationCode: 1 }),
     db.collection('complaints').createIndex({ off: 1 }),
     db.collection('complaints').createIndex({ citizenId: 1 }),
     db.collection('complaintEvidence').createIndex({ complaintId: 1 }),
     db.collection('auditLogs').createIndex({ seq: -1 }, { unique: true }),
     db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection('rateLimits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    db.collection('registrationApplications').createIndex({ referenceNumber: 1 }),
   ]);
+  // Ensure meta.seeded exists so authenticated /api/data reads succeed cleanly on fresh setups.
+  await db.collection('meta').updateOne(
+    { _id: 'seeded' },
+    { $setOnInsert: { at: new Date() } },
+    { upsert: true },
+  );
   const imported = await importLegacyAudit();
   if (imported) console.log(`Moved ${imported} old audit entries into the protected audit log.`);
 } catch (error) {
@@ -137,4 +169,4 @@ try {
   console.error('Is MongoDB running? Check MONGODB_URI in server/.env\n');
   process.exit(1);
 }
-app.listen(PORT, () => console.log(`CMPR API running at http://localhost:${PORT}`));
+app.listen(config.port, () => console.log(`CMPR API running at http://localhost:${config.port}`));

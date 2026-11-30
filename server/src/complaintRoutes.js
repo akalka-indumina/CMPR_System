@@ -8,6 +8,7 @@ import { getDb } from './db.js';
 import { requireAuth, requireVerifiedOfficer } from './auth.js';
 import * as rules from './complaintRules.js';
 import { actorFromAuth, logAudit } from './auditLog.js';
+import { createNotification } from './adminRoutes.js';
 
 const col = name => getDb().collection(name);
 const fail = (res, status, message) => res.status(status).json({ error: message });
@@ -73,11 +74,11 @@ complaintRouter.post('/', requireAuth(['citizen']), wrap(async (req, res) => {
       id,
       title: value.title,
       cat: value.cat,
-      cit: req.auth.profile.name,           // name at the time of submission
+      cit: req.auth.profile.name,
       citizenId: req.auth.profile.id,
       station: station.name,
-      stationCode: station.code,            // <- this is what routes it to ONE station
-      district: value.incidentDistrict,     // incident district
+      stationCode: station.code,
+      district: value.incidentDistrict,
       incidentDate: value.incidentDate,
       incidentTime: value.incidentTime,
       loc: value.loc,
@@ -85,9 +86,8 @@ complaintRouter.post('/', requireAuth(['citizen']), wrap(async (req, res) => {
       suspect: value.suspect,
       witness: value.witness,
       date,
-    
       status: 'Submitted',
-      off: null,                            // nobody assigned yet -> no officer can see it
+      off: null,
       ev: [],
       hist: [['Submitted', date, 'Complaint submitted online']],
       createdAt: now,
@@ -95,10 +95,16 @@ complaintRouter.post('/', requireAuth(['citizen']), wrap(async (req, res) => {
     };
     try {
       await col('complaints').insertOne(complaint);
+      await createNotification({
+        role: 'station',
+        stationCode: station.code,
+        complaintId: id,
+        m: `New complaint ${id} submitted to ${station.name}.`,
+      });
       await logAudit({ ...actorFromAuth(req.auth), action: 'Complaint submitted', desc: `${id} to ${station.name}` });
       return res.status(201).json({ complaint: (await present([complaint], req.auth))[0] });
     } catch (insertError) {
-      if (insertError.code !== 11000) throw insertError; // duplicate number -> try the next one
+      if (insertError.code !== 11000) throw insertError;
     }
   }
   fail(res, 500, 'Could not create a complaint number. Please try again.');
@@ -113,11 +119,10 @@ complaintRouter.post('/:id/actions', requireAuth(['station', 'officer']), requir
   const plan = rules.planAction(req.auth, req.complaint, body, officer);
   if (plan.error) return fail(res, plan.error.status, plan.error.message);
 
-  // Station actions are written in the history with the NAME of the officer who verified on that station session.
   const by = req.auth.role === 'station' ? req.auth.session.officer : null;
   const historyNote = by ? `${plan.note} (by ${by.name})` : plan.note;
   const updated = await col('complaints').findOneAndUpdate(
-    { _id: req.complaint._id, status: req.complaint.status }, // fails if someone changed it meanwhile
+    { _id: req.complaint._id, status: req.complaint.status },
     {
       $set: { status: plan.status, updatedAt: new Date(), ...(plan.set || {}) },
       $push: { hist: [plan.status, rules.todayISO(), historyNote] },
@@ -125,20 +130,49 @@ complaintRouter.post('/:id/actions', requireAuth(['station', 'officer']), requir
     { returnDocument: 'after' },
   );
   if (!updated) return fail(res, 409, 'This complaint was just changed by someone else. It has been refreshed.');
-  // Audit entry (short): who did what to which complaint. For a station account the officer working there is named.
+
+  // Server-generated notifications so browsers never write notifications directly.
+  await createNotification({
+    role: 'citizen',
+    userId: req.complaint.citizenId || undefined,
+    complaintId: req.complaint.id,
+    m: `${req.complaint.id} is now: ${updated.status}`,
+  });
+  if (body.action === 'assign' && officer?.id) {
+    await createNotification({
+      role: 'officer',
+      userId: officer.id,
+      complaintId: req.complaint.id,
+      m: `${req.complaint.id} has been assigned to you.`,
+    });
+  } else if (body.action === 'complete') {
+    await createNotification({
+      role: 'station',
+      stationCode: req.complaint.stationCode,
+      complaintId: req.complaint.id,
+      m: `${req.complaint.id} investigation completed and ready for review.`,
+    });
+  } else if (body.action === 'return' && req.complaint.off) {
+    await createNotification({
+      role: 'officer',
+      userId: req.complaint.off,
+      complaintId: req.complaint.id,
+      m: `${req.complaint.id} was returned for further investigation.`,
+    });
+  }
+
   const ACTION_LABEL = {
     accept: 'Complaint accepted', request_info: 'Info requested', reject: 'Complaint rejected', assign: 'Complaint assigned',
     close: 'Complaint closed', return: 'Returned to officer', update: 'Investigation update', complete: 'Investigation completed',
   };
   let detail = plan.status;
-  if (body.action === 'assign') detail = plan.note; // "Assigned to <officer>"
+  if (body.action === 'assign') detail = plan.note;
   if (body.action === 'update') detail = rules.PROGRESS.includes(body.progress) ? body.progress : 'In progress';
   await logAudit({ ...actorFromAuth(req.auth), action: ACTION_LABEL[body.action] || 'Complaint action', desc: `${req.complaint.id}: ${detail}${by ? ` (by ${by.name})` : ''}` });
   res.json({ complaint: (await present([updated], req.auth))[0] });
 }));
 
 // ---------- EVIDENCE: upload ----------
-// The browser sends the raw file as the request body (no extra packages needed).
 complaintRouter.post(
   '/:id/evidence',
   requireAuth(['citizen', 'station', 'officer']),
@@ -166,7 +200,6 @@ complaintRouter.post(
       byRole: req.auth.role,
       at: new Date().toISOString(),
     };
-    // the file itself lives in its own collection; the complaint keeps only the small description
     await col('complaintEvidence').insertOne({ _id: id, complaintId: complaint.id, ...meta, data: new Binary(buffer) });
     await logAudit({ ...actorFromAuth(req.auth), action: 'Evidence added', desc: `${complaint.id}: ${meta.name}${req.auth.role === 'station' && req.auth.session.officer ? ` (by ${req.auth.session.officer.name})` : ''}` });
     const updated = await col('complaints').findOneAndUpdate(
@@ -178,7 +211,7 @@ complaintRouter.post(
   }),
 );
 
-// ---------- EVIDENCE: download / view (same visibility rule as the complaint) ----------
+// ---------- EVIDENCE: download (attachment + sandbox CSP to prevent same-origin script execution) ----------
 complaintRouter.get('/:id/evidence/:evidenceId', requireAuth(), requireVerifiedOfficer, loadComplaint, wrap(async (req, res) => {
   if (!SAFE_ID.test(req.params.evidenceId)) return fail(res, 404, 'Evidence file not found.');
   const doc = await col('complaintEvidence').findOne({ _id: req.params.evidenceId, complaintId: req.complaint.id });
@@ -187,7 +220,8 @@ complaintRouter.get('/:id/evidence/:evidenceId', requireAuth(), requireVerifiedO
   res.set({
     'Content-Type': doc.type,
     'Content-Length': String(buffer.length),
-    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
+    'Content-Security-Policy': "default-src 'none'; sandbox",
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, no-store',
   });

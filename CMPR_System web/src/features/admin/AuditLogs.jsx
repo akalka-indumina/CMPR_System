@@ -17,22 +17,33 @@ const when = iso => {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 };
 
-export function Audit({ S }) {
+export function Audit() {
   const [logs, setLogs] = useState([]);
-  const [u, su] = useState(''), [r, sr] = useState(''), [a, sa] = useState(''), [f, sf] = useState(''), [t, st] = useState('');
+  const [u, su] = useState('');
+  const [r, sr] = useState('');
+  const [a, sa] = useState('');
+  const [f, sf] = useState('');
+  const [t, st] = useState('');
 
-  // The log lives on the server (read-only here). Refresh every few seconds so new activity appears.
+  // The log lives on the server (read-only here). Refresh every 10s while the tab is visible.
   useEffect(() => {
     let mounted = true;
     const load = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const list = await api.fetchAudit();
         if (mounted) setLogs(current => (JSON.stringify(current) === JSON.stringify(list) ? current : list));
       } catch (error) { if (error.status !== 401) console.error('Audit log could not be loaded.', error); }
     };
     load();
-    const timer = window.setInterval(load, 3000);
-    return () => { mounted = false; window.clearInterval(timer); };
+    const onVisible = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(load, 10000);
+    return () => {
+      mounted = false;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
   }, []);
 
   const rows = logs.map(x => ({ ...x, when: when(x.dt) }))

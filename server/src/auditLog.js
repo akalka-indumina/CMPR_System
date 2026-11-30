@@ -4,33 +4,17 @@
 // with GET /api/audit/verify.
 import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from './db.js';
+import { ROLE_LABEL, userRefFor } from './roles.js';
+
+export { ROLE_LABEL, userRefFor };
 
 const col = () => getDb().collection('auditLogs');
 const sha = value => createHash('sha256').update(value).digest('hex');
-
-export const ROLE_LABEL = {
-  admin: 'Super Administrator',
-  station: 'Police Station Account',
-  officer: 'Police Officer',
-  citizen: 'Citizen',
-};
 
 const short = (value, max = 160) => {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
-
-// What goes in the "User" column: Citizen -> NIC / ID number, Super Admin -> email,
-// Station account -> Account ID, Officer -> Officer ID.
-export function userRefFor(role, user, profile) {
-  switch (role) {
-    case 'citizen': return profile?.identityNumber || profile?.nic || profile?.id || user?.id || '';
-    case 'admin': return user?.email || profile?.id || '';
-    case 'station':
-    case 'officer': return profile?.id || user?.profileId || user?.id || '';
-    default: return user?.id || '';
-  }
-}
 
 // auth = what authenticate() returns ({ role, user, profile, session })
 export function actorFromAuth(auth) {
