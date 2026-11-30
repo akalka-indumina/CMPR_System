@@ -8,6 +8,9 @@ import {
 import { authenticate, authRouter, requireAuth } from './auth.js';
 import { complaintRouter } from './complaintRoutes.js';
 import { checkDataWrite } from './dataGuard.js';
+import { actorFromAuth, importLegacyAudit, listAudit, logMany, verifyChain } from './auditLog.js';
+import { describeChanges } from './auditDiff.js';
+import { PROFILE_COLLECTIONS } from './roles.js';
 
 const PORT = process.env.PORT || 5000;
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
@@ -42,15 +45,36 @@ app.post('/api/data', route(async (req, res) => { // "first run" - initialize an
   res.json({ data: await initialize(req.body.data) });
 }));
 
+// One save at a time, so the "what changed" comparison below is always against the latest saved data.
+let saveLock = Promise.resolve();
+const exclusive = task => { const run = saveLock.then(task); saveLock = run.catch(() => {}); return run; };
+
 app.put('/api/data', route(async (req, res) => { // save changes
   const problem = validateData(req.body?.data);
   if (problem) return fail(res, 400, problem);
-  // Only a Super Administrator may change accounts/stations/officers; others only their own profile.
-  const current = await readAll();
-  const denied = current ? checkDataWrite(await authenticate(req), current, req.body.data) : null;
-  if (denied) return fail(res, 403, denied);
-  await saveAll(req.body.data);
+  const result = await exclusive(async () => {
+    // Only a Super Administrator may change accounts/stations/officers; others only their own profile.
+    const current = await readAll();
+    const auth = await authenticate(req);
+    const denied = current ? checkDataWrite(auth, current, req.body.data) : null;
+    if (denied) return { denied };
+    await saveAll(req.body.data);
+    if (current) { // the SERVER records what changed and who did it (the browser cannot write the audit log)
+      const actor = auth && { ...actorFromAuth(auth), profileCollection: PROFILE_COLLECTIONS[auth.role], profileId: auth.profile.id };
+      await logMany(describeChanges(current, req.body.data, actor));
+    }
+    return {};
+  });
+  if (result.denied) return fail(res, 403, result.denied);
   res.json({ data: req.body.data });
+}));
+
+// --- Audit log: Super Administrator can only READ it ---
+app.get('/api/audit', requireAuth(['admin']), route(async (req, res) => {
+  res.json({ logs: await listAudit() });
+}));
+app.get('/api/audit/verify', requireAuth(['admin']), route(async (req, res) => {
+  res.json(await verifyChain());
 }));
 
 // --- ID document photos sent with a citizen registration ---
@@ -103,8 +127,11 @@ try {
     db.collection('complaints').createIndex({ off: 1 }),
     db.collection('complaints').createIndex({ citizenId: 1 }),
     db.collection('complaintEvidence').createIndex({ complaintId: 1 }),
+    db.collection('auditLogs').createIndex({ seq: -1 }, { unique: true }),
     db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
   ]);
+  const imported = await importLegacyAudit();
+  if (imported) console.log(`Moved ${imported} old audit entries into the protected audit log.`);
 } catch (error) {
   console.error('\nCould not connect to MongoDB:', error.message);
   console.error('Is MongoDB running? Check MONGODB_URI in server/.env\n');

@@ -162,3 +162,22 @@ Signing in with the station ID and password is no longer enough to work. Right a
 Extra: `GET /api/auth/session` (restores the officer after a page reload), `DELETE /api/auth/verify-officer` (the **Switch officer** link in the header). Station actions are written in the complaint history and audit log with the officer's name, e.g. `Accepted ... (by Dharme)`. 10 wrong attempts in 15 minutes blocks further tries.
 
 Requirements: the officer needs an active officer account (email + password) created by the Super Administrator, and the officer's station must be the same as the station account's. Restart the server and sign in again after updating. No new npm packages.
+
+---
+
+## Audit log (new) - Super Administrator > Audit Logs
+
+The audit log is now written **by the server** into its own MongoDB collection `auditLogs`. It is append-only: the server only inserts, there is no edit/delete route, the browser can no longer write to it (it is not part of `/api/data` any more), and every entry stores a hash of the previous one. The Super Administrator can only read it (`GET /api/audit`). `GET /api/audit/verify` (admin) checks the chain and tells you if any entry was changed or removed directly in the database.
+
+Columns: Activity ID, User, Role, Action, Description, Date and time (Sri Lanka time, `YYYY-MM-DD HH:mm`). The User column shows the **NIC / ID number** for citizens, the **email** for the Super Administrator, the **Account ID** for station accounts and the **Officer ID** for officers.
+
+What is recorded
+| Area | Recorded |
+|---|---|
+| Sign-in | Super Administrator, Station account, Police officer. When an officer verifies at a station account: `Officer Dharme logged in`. **Citizen sign-ins are not recorded.** |
+| Complaints | submitted, evidence added, accepted, info requested, rejected, assigned, closed, returned, investigation update, investigation completed (station actions name the officer: `(by Dharme)`) |
+| Accounts | station account / officer created, updated, activated, deactivated, deleted; police stations added or changed |
+| Profile and security | name / phone / address / photo changes, email changed, password changed (by any role; the new email or password is never written to the log) |
+| Registrations | submitted, resubmitted, approved, rejected |
+
+Old entries of the previous browser-written audit list are copied into the new log once, the first time the server starts. Restart the server after updating.

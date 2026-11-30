@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getDb } from './db.js';
 
 // collection name -> the field that makes each item unique
+// NOTE: the audit log is NOT in this list either: only the server writes it (auditLog.js), nobody can edit it from the browser.
 // NOTE: complaints are NOT in this list any more. They have their own protected API
 // (complaintRoutes.js) so that each user only receives the complaints they may see.
 const LISTS = {
@@ -19,7 +20,6 @@ const LISTS = {
   stations: 'code',
   officers: 'id',
   notifications: 'id',
-  audit: 'id',
   registrationApplications: 'id',
 };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -21,6 +21,7 @@ import { LanguageToggle } from './lib/language';
 import { PAGES } from './routes/pages';
 import { Ic } from './components/ui/Icon';
 import { NotificationPanel } from './features/shared/Notifications';
+import { OfficerVerify } from './features/station/OfficerVerify';
 
 const THEME_STORAGE_KEY = 'pcms-demo-theme-v1';
 const CITIZEN_SESSION_KEY = 'pcms-citizen-session-v1';
@@ -57,7 +58,7 @@ export default function App(){
  const isRegistrationStatus=statusIndex>=0&&parts.length>statusIndex;
  const isDashboard=Boolean(NAV[role]?.some(item=>item[0]===page));
  const view=isPublicLogin||isStaffLogin?'login':isRegister?'register':isRegistrationStatus?'registrationStatus':isDashboard?'app':'notFound';
- const[data,setData]=useState(loadAppData),[complaints,setComplaints]=useState([]),[sharedDataReady,setSharedDataReady]=useState(false),[activeUser,setActiveUser]=useState(null),[sessionReady,setSessionReady]=useState(false),[registrationDocuments,setRegistrationDocuments]=useState({}),[registrationReviewId,setRegistrationReviewId]=useState(null),[theme,setTheme]=useState(getInitialTheme),[notificationOpen,setNotificationOpen]=useState(false),[m,setM]=useState(null),[tt,stt]=useState(null),[cf,scf]=useState(null),[sb,ssb]=useState(false);
+ const[data,setData]=useState(loadAppData),[complaints,setComplaints]=useState([]),[sharedDataReady,setSharedDataReady]=useState(false),[activeUser,setActiveUser]=useState(null),[sessionReady,setSessionReady]=useState(false),[registrationDocuments,setRegistrationDocuments]=useState({}),[registrationReviewId,setRegistrationReviewId]=useState(null),[theme,setTheme]=useState(getInitialTheme),[notificationOpen,setNotificationOpen]=useState(false),[m,setM]=useState(null),[tt,stt]=useState(null),[cf,scf]=useState(null),[sb,ssb]=useState(false),[officer,setOfficer]=useState(null),[officerReady,setOfficerReady]=useState(false);
  const notificationRef=useRef(null);
  useEffect(()=>{
   let mounted=true;
@@ -177,19 +178,25 @@ export default function App(){
   api.setUnauthorizedHandler(()=>{try{window.sessionStorage.removeItem(CITIZEN_SESSION_KEY);window.sessionStorage.removeItem(STAFF_SESSION_KEY)}catch(error){console.warn(error)}setActiveUser(null)});
   return()=>api.setUnauthorizedHandler(null);
  },[]);
+ useEffect(()=>{ // station accounts: has an officer already verified on this session?
+  if(activeUser?.role!=='station'||!activeUser.token){setOfficer(null);setOfficerReady(true);return undefined}
+  let mounted=true;setOfficerReady(false);api.setAuthToken(activeUser.token);
+  api.fetchSession().then(r=>{if(mounted){setOfficer(r.officer||null);setOfficerReady(true)}}).catch(()=>{if(mounted){setOfficer(null);setOfficerReady(true)}});
+  return()=>{mounted=false};
+ },[activeUser?.token,activeUser?.role]);
  useEffect(()=>{
   api.setAuthToken(activeUser?.token||'');
-  if(!activeUser?.token){setComplaints([]);return undefined}
+  if(!activeUser?.token||(activeUser.role==='station'&&!officer?.id)){setComplaints([]);return undefined}
   let mounted=true;
   const load=async()=>{try{const list=await api.fetchComplaints();if(mounted)setComplaints(current=>JSON.stringify(current)===JSON.stringify(list)?current:list)}catch(error){if(error.status!==401)console.error('Complaints could not be loaded.',error)}};
   load();
   const timer=window.setInterval(load,2000);
   return()=>{mounted=false;window.clearInterval(timer)};
- },[activeUser?.token]);
+ },[activeUser?.token,activeUser?.role,officer?.id]);
  useEffect(()=>{if(typeof document!=='undefined')document.documentElement.dataset.theme=theme;try{window.localStorage.setItem(THEME_STORAGE_KEY,theme)}catch(error){console.warn('Theme preference could not be saved.',error)}},[theme]);
  useEffect(()=>{if(!notificationOpen)return;const closeOnOutside=event=>{if(!notificationRef.current?.contains(event.target))setNotificationOpen(false)};const closeOnEscape=event=>{if(event.key==='Escape')setNotificationOpen(false)};document.addEventListener('pointerdown',closeOnOutside);document.addEventListener('keydown',closeOnEscape);return()=>{document.removeEventListener('pointerdown',closeOnOutside);document.removeEventListener('keydown',closeOnEscape)}},[notificationOpen]);
  const setField=useCallback((key,update)=>setData(current=>{const value=typeof update=='function'?update(current[key]):update;return Object.is(value,current[key])?current:{...current,[key]:value}}),[]);
- const setU=useCallback(update=>setField('users',update),[setField]),setCIT=useCallback(update=>setField('citizens',update),[setField]),setADM=useCallback(update=>setField('administrators',update),[setField]),setACC=useCallback(update=>setField('accounts',update),[setField]),setSTN=useCallback(update=>setField('stations',update),[setField]),setOFF=useCallback(update=>setField('officers',update),[setField]),setN=useCallback(update=>setField('notifications',update),[setField]),setAUD=useCallback(update=>setField('audit',update),[setField]),setRA=useCallback(update=>setField('registrationApplications',update),[setField]);
+ const setU=useCallback(update=>setField('users',update),[setField]),setCIT=useCallback(update=>setField('citizens',update),[setField]),setADM=useCallback(update=>setField('administrators',update),[setField]),setACC=useCallback(update=>setField('accounts',update),[setField]),setSTN=useCallback(update=>setField('stations',update),[setField]),setOFF=useCallback(update=>setField('officers',update),[setField]),setN=useCallback(update=>setField('notifications',update),[setField]),setAUD=useCallback(()=>{},[]) /* the audit log is now written by the SERVER (read-only in the browser) */,setRA=useCallback(update=>setField('registrationApplications',update),[setField]);
  const setCurrentProfile=useCallback(update=>setData(current=>{
   const account=current.users.find(item=>item.id===activeUser?.id);
   if(!account)return current;
@@ -204,7 +211,7 @@ export default function App(){
    [collection]:profiles.map(item=>item.id===account.profileId?profile:item),
   };
  }),[activeUser]);
- const C=complaints,USERS=data.users,CIT=data.citizens,STNS=data.stations,N=data.notifications,AUD=data.audit,RA=data.registrationApplications;
+ const C=complaints,USERS=data.users,CIT=data.citizens,STNS=data.stations,N=data.notifications,AUD=[],RA=data.registrationApplications;
  const emailFor=(accountRole,profileId)=>USERS.find(item=>item.role===accountRole&&item.profileId===profileId)?.email||'';
  const ACC=data.accounts.map(item=>{const stn=STNS.find(x=>x.code===item.stationCode);return {...item,district:stn?.district||item.district,tel:stn?.tel||item.tel||'',email:stn?.email||emailFor('station',item.id)}});
  const OFF=data.officers.map(item=>{const stn=STNS.find(x=>x.code===item.stationCode);return {...item,district:stn?.district||item.district,email:emailFor('officer',item.id)}});
@@ -253,7 +260,7 @@ export default function App(){
    setComplaints(cs=>cs.map(c=>c.id===id?updated:c));
    notify('citizen',id+' is now: '+updated.status,{complaintId:id});
    if(to)notify(to,id+' needs attention: '+updated.status,{complaintId:id});
-   setAUD(cur=>[{id:createUniqueId('ACT'),user:user.id,userName:user.name,role:RL[role],action:'Complaint '+action.replace('_',' '),desc:id+': '+updated.status,dt:new Date().toISOString(),ip:''},...cur]);
+   setAUD(cur=>[{id:createUniqueId('ACT'),user:user.id,userName:user.name+(role==='station'&&officer?' / '+officer.name:''),role:RL[role],action:'Complaint '+action.replace('_',' '),desc:id+': '+updated.status,dt:new Date().toISOString(),ip:''},...cur]);
    toast(id+': '+updated.status);
    return true;
   }catch(error){
@@ -262,8 +269,8 @@ export default function App(){
    return false;
   }
  };
- const S={role,user,C,setC:setComplaints,refreshComplaints,OFF,setOFF,ACC,setACC,STN:STNS,setSTN,AUD,setAUD,N,setN,USERS,CIT,ADM,setU,setCIT,setADM,setProfile:setCurrentProfile,RA,setRA,registrationDocuments,setRegistrationDocuments,registrationReviewId,setRegistrationReviewId,setM,toast,notify,act,ask:(m,f)=>scf({m,f}),go:p=>go0(role+'-'+p)};
+ const S={role,user,officer,C,setC:setComplaints,refreshComplaints,OFF,setOFF,ACC,setACC,STN:STNS,setSTN,AUD,setAUD,N,setN,USERS,CIT,ADM,setU,setCIT,setADM,setProfile:setCurrentProfile,RA,setRA,registrationDocuments,setRegistrationDocuments,registrationReviewId,setRegistrationReviewId,setM,toast,notify,act,ask:(m,f)=>scf({m,f}),go:p=>go0(role+'-'+p)};
  const P=PAGES[role][page],unread=N.filter(n=>visibleNotification(n,role,user,C)&&!n.read).length;
  return wrap(h`<div className="min-h-screen flex">${sb&&h`<div className="fixed inset-0 bg-black/60 z-30 lg:hidden" onClick=${()=>ssb(false)}></div>`}
  <aside className=${'fixed lg:sticky top-0 h-screen z-40 w-64 shrink-0 bg-sb border-r border-bd flex flex-col transition-transform '+(sb?'':'-translate-x-full lg:translate-x-0')}><div className="p-4 flex items-center gap-2 border-b border-bd"><div className="w-8 h-8 rounded-lg bg-pr flex items-center justify-center"><${Ic} n="shield" s=${18}/></div><div className="text-xs font-semibold leading-tight">Police Complaint<br/>Management System</div></div><nav className="flex-1 overflow-y-auto p-2 space-y-1">${NAV[role].map(([k,l,i])=>h`<button key=${k} onClick=${()=>S.go(k)} className=${'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-left '+(k==page?'bg-pr text-white':'text-mu hover:bg-ip hover:text-tx')}><${Ic} n=${i}/>${l}</button>`)}</nav><button onClick=${logout} className="m-2 flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-mu hover:bg-ip"><${Ic} n="logout"/>Logout</button></aside>
- <div className="flex-1 min-w-0"><header className="sticky top-0 z-20 bg-bg/90 backdrop-blur border-b border-bd flex items-center justify-between px-4 py-3"><div className="flex items-center gap-3"><button className="lg:hidden p-1" onClick=${()=>ssb(true)}><${Ic} n="menu"/></button><div className="text-sm"><b>${user.name}</b> <span className="text-mu">\u00b7 ${RL[role]}</span></div></div><div className="flex items-center gap-1"><${LanguageToggle}/><div className="relative" ref=${notificationRef}><button type="button" aria-label="Notifications" aria-expanded=${notificationOpen} aria-controls="notification-panel" title="Notifications" className="relative p-2 text-mu hover:text-tx rounded-lg hover:bg-ip" onClick=${()=>setNotificationOpen(open=>!open)}><${Ic} n="bell"/>${unread>0&&h`<span className="absolute -top-0.5 -right-0.5 bg-pr text-[10px] rounded-full w-4 h-4 flex items-center justify-center">${unread}</span>`}</button>${notificationOpen&&h`<${NotificationPanel} S=${S} onClose=${()=>setNotificationOpen(false)}/>`}</div><button type="button" aria-label=${theme==='dark'?'Switch to light mode':'Switch to dark mode'} title=${theme==='dark'?'Switch to light mode':'Switch to dark mode'} className="p-2 text-mu hover:text-tx rounded-lg hover:bg-ip" onClick=${()=>setTheme(current=>current==='dark'?'light':'dark')}><${Ic} n=${theme==='dark'?'sun':'moon'}/></button></div></header><main className="p-4 lg:p-6"><${P} S=${S}/></main></div>${m&&h`<${CM} S=${S} id=${m}/>`}</div>`)}
+ <div className="flex-1 min-w-0"><header className="sticky top-0 z-20 bg-bg/90 backdrop-blur border-b border-bd flex items-center justify-between px-4 py-3"><div className="flex items-center gap-3"><button className="lg:hidden p-1" onClick=${()=>ssb(true)}><${Ic} n="menu"/></button><div className="text-sm"><b>${user.name}</b> <span className="text-mu">\u00b7 ${RL[role]}</span>${role==='station'&&officer&&h`<span className="text-mu"> \u00b7 Officer: <b className="text-tx">${officer.name}</b> <button type="button" className="ml-1 text-pr hover:underline text-xs" onClick=${()=>{api.clearOfficer().catch(()=>{});setOfficer(null)}}>Switch officer</button></span>`}</div></div><div className="flex items-center gap-1"><${LanguageToggle}/><div className="relative" ref=${notificationRef}><button type="button" aria-label="Notifications" aria-expanded=${notificationOpen} aria-controls="notification-panel" title="Notifications" className="relative p-2 text-mu hover:text-tx rounded-lg hover:bg-ip" onClick=${()=>setNotificationOpen(open=>!open)}><${Ic} n="bell"/>${unread>0&&h`<span className="absolute -top-0.5 -right-0.5 bg-pr text-[10px] rounded-full w-4 h-4 flex items-center justify-center">${unread}</span>`}</button>${notificationOpen&&h`<${NotificationPanel} S=${S} onClose=${()=>setNotificationOpen(false)}/>`}</div><button type="button" aria-label=${theme==='dark'?'Switch to light mode':'Switch to dark mode'} title=${theme==='dark'?'Switch to light mode':'Switch to dark mode'} className="p-2 text-mu hover:text-tx rounded-lg hover:bg-ip" onClick=${()=>setTheme(current=>current==='dark'?'light':'dark')}><${Ic} n=${theme==='dark'?'sun':'moon'}/></button></div></header><main className="p-4 lg:p-6"><${P} S=${S}/></main></div>${m&&h`<${CM} S=${S} id=${m}/>`}${role==='station'&&officerReady&&!officer&&h`<${OfficerVerify} station=${user.station} stationId=${user.id} onVerified=${o=>{setOfficer(o);toast('Verified: '+o.name)}} onSignOut=${logout}/>`}</div>`)}
