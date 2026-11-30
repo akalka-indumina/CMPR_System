@@ -147,3 +147,18 @@ New MongoDB collections: `complaintEvidence`, `sessions`, `counters` (complaint 
 * Restart the server (`npm run dev:all`). No new npm packages are needed.
 * Everybody must **sign in again** (old browser sessions have no token).
 * ID photos for registrations are now viewable only by a signed-in administrator.
+
+---
+
+## Officer verification at the station account (new)
+
+Signing in with the station ID and password is no longer enough to work. Right after sign-in a popup asks the officer for **their own police email and password**.
+
+1. `POST /api/auth/verify-officer` checks the officer's email + password (same PBKDF2 hashes as normal login). A wrong email or password gives *"Email or password is incorrect."*
+2. Only then does it check that the officer's `stationCode` equals the station account's `stationCode`. If not: *"<name> is not registered at <station> police station. Access denied."*
+3. On success the officer is saved on the **session** (collection `sessions`, field `officer`). No new collections.
+4. Until then the server answers **403** on the complaint routes (list, actions, evidence) for that station session, so the lock is enforced by the server, not only by the popup.
+
+Extra: `GET /api/auth/session` (restores the officer after a page reload), `DELETE /api/auth/verify-officer` (the **Switch officer** link in the header). Station actions are written in the complaint history and audit log with the officer's name, e.g. `Accepted ... (by Dharme)`. 10 wrong attempts in 15 minutes blocks further tries.
+
+Requirements: the officer needs an active officer account (email + password) created by the Super Administrator, and the officer's station must be the same as the station account's. Restart the server and sign in again after updating. No new npm packages.
