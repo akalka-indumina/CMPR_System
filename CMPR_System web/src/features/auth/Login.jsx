@@ -1,101 +1,47 @@
-
 import { useState } from 'react';
 import { h } from '../../lib/h';
 import { Fld } from '../../components/ui/Primitives';
 import { B1, INP, PORTALS, RL } from '../../lib/constants';
-import { verifyPassword } from '../../lib/credentials';
 import * as api from '../../lib/api';
 
 export function Login({
   go,
   portal,
-  users,
-  applications = [],
   onLogin,
   onStatus,
-  toast
+  toast,
 }) {
   const P = PORTALS[portal] || PORTALS.staff;
-    const [showPassword, setShowPassword] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [application, setApplication] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // LOGIN FUNCTION - ORIGINAL FUNCTIONALITY
   const signIn = async () => {
     setSubmitting(true);
     setApplication(null);
 
     try {
-      const normalizedEmail = email.trim().toLowerCase();
-
-      // The SERVER checks the password and gives back a session token.
-      try {
-        const session = await api.login(email.trim(), password, portal);
-        setError('');
-        toast('Signed in as ' + RL[session.user.role] + '.');
-        onLogin({ role: session.user.role, id: session.user.id, token: session.token });
-        return;
-      } catch (serverError) {
-        // 401 = wrong credentials -> continue and check for a pending citizen application
-        if (!(serverError instanceof api.ApiError) || serverError.status !== 401) throw serverError;
-      }
-
-      let matchingApplication = null;
-
-      if (P.roles.includes('citizen')) {
-        const possibleApplications = [...applications]
-          .filter(
-            item =>
-              item.email.trim().toLowerCase() === normalizedEmail &&
-              item.status !== 'Approved'
-          )
-          .sort((a, b) =>
-            b.submittedAt.localeCompare(a.submittedAt)
-          );
-
-        for (const item of possibleApplications) {
-          if (await verifyPassword(password, item)) {
-            matchingApplication = item;
-            break;
-          }
-        }
-      }
-
-      if (matchingApplication) {
-        setApplication(matchingApplication);
-
-        const message =
-          matchingApplication.status === 'Rejected'
-            ? `This application was rejected. Reference: ${matchingApplication.referenceNumber}.`
-            : `Application ${matchingApplication.referenceNumber} is pending review. Dashboard access is not available yet.`;
-
-        setError(message);
-        toast(message, 'err');
-
-        return;
-      }
-
-      setError('Incorrect credentials. Check your sign-in name and password.');
-      toast('Incorrect credentials. Check your sign-in name and password.', 'err');
-
+      const session = await api.login(email.trim(), password, portal);
+      setError('');
+      toast('Signed in as ' + RL[session.user.role] + '.');
+      onLogin({ role: session.user.role, id: session.user.id });
     } catch (loginError) {
-      const message =
-        loginError instanceof Error
-          ? loginError.message
-          : 'Could not verify credentials.';
-
+      if (loginError instanceof api.ApiError && loginError.status === 403 && loginError.payload?.application) {
+        setApplication(loginError.payload.application);
+      }
+      const message = loginError instanceof Error
+        ? loginError.message
+        : 'Could not verify credentials.';
       setError(message);
       toast(message, 'err');
-
     } finally {
       setSubmitting(false);
     }
   };
 
-  // LOGIN DASHBOARD DESIGN
   return h`
     <div className="relative min-h-screen flex items-center
       overflow-hidden bg-slate-950">
@@ -105,22 +51,22 @@ export function Login({
       <img
         src="src/features/auth/public/police-headquarters.jpg"
         alt="Sri Lanka Police Headquarters"
-        className="absolute inset-0 w-full h-full object-cover"
+        className="absolute inset-0 w-full h-full object-cover brightness-[0.3]"
       />
 
       <!-- DARK OVERLAY -->
 
-      <div className="absolute inset-0 bg-slate-950/55"></div>
+      <div className="absolute inset-0 bg-slate-950/30"></div>
 
       <div className="absolute inset-0
-        bg-gradient-to-r from-slate-950/70
-        via-slate-950/35 to-slate-950/65">
+        bg-gradient-to-r from-slate-950/45
+        via-slate-950/20 to-slate-950/40">
       </div>
 
       <!-- MAIN CONTENT -->
 
       <div className="relative z-10 w-full max-w-7xl
-        mx-auto px-6 py-10">
+        mx-auto px-6 pt-10 pb-14">
 
         <div className="grid md:grid-cols-2
           gap-10 lg:gap-20 items-center">
@@ -140,7 +86,7 @@ export function Login({
 
               <p className="text-red-400 text-xs
                 md:text-sm font-bold tracking-[0.3em]">
-                OFFICIAL POLICE SERVICE
+                POLICE SERVICE
               </p>
 
               <h1 className="text-4xl md:text-6xl
@@ -251,8 +197,7 @@ export function Login({
                     type="button"
                     className="absolute right-2 top-2
                       text-xs text-mu"
-                    onClick=${() =>
-                      setShowPassword(!showPassword)}
+                    onClick=${() => setShowPassword(!showPassword)}
                   >
                     ${showPassword ? 'Hide' : 'Show'}
                   </button>
@@ -276,8 +221,7 @@ export function Login({
                 <button
                   type="button"
                   className="text-red-400 text-xs underline mt-2"
-                  onClick=${() =>
-                    onStatus(application.referenceNumber)}
+                  onClick=${() => onStatus(application.referenceNumber, application.lookupToken || '')}
                 >
                   Check application status
                 </button>
@@ -296,8 +240,7 @@ export function Login({
                 <button
                   type="button"
                   className="text-red-400 hover:text-red-300"
-                  onClick=${() =>
-                    alert('Password recovery is not available online. Please contact your system administrator.')}
+                  onClick=${() => alert('Password recovery is not available online. Please contact your system administrator.')}
                 >
                   Forgot password?
                 </button>
@@ -359,6 +302,10 @@ export function Login({
         </div>
 
       </div>
+
+      <p className="absolute bottom-3 inset-x-0 z-10 text-center text-slate-300/80 text-xs px-4">
+        Academic Project – Developed for Educational Purposes Only.
+      </p>
 
     </div>
   `;

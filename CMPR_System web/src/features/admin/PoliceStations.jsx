@@ -4,6 +4,7 @@ import { Bd } from '../../components/ui/Badge';
 import { Bar, Card, Modal, Pg, Sel } from '../../components/ui/Primitives';
 import { Tbl } from '../../components/ui/Table';
 import { B2 } from '../../lib/constants';
+import * as api from '../../lib/api';
 
 const PAGE_SIZE = 20;
 
@@ -13,7 +14,6 @@ export function Stations({ S }) {
   const [page, setPage] = useState(0);
   const [viewing, setViewing] = useState(null);
 
-  // Each district appears only once, in A-Z order.
   const districts = useMemo(
     () => [...new Set(S.STN.map(station => station.district))].sort((a, b) => a.localeCompare(b)),
     [S.STN],
@@ -33,9 +33,14 @@ export function Stations({ S }) {
 
   const toggle = station => S.ask(
     `${station.active ? 'Deactivate' : 'Activate'} ${station.name} station?`,
-    () => {
-      S.setSTN(S.STN.map(item => (item.code === station.code ? { ...item, active: !item.active } : item)));
-      S.toast(`${station.name} ${station.active ? 'deactivated' : 'activated'}`);
+    async () => {
+      try {
+        const updated = await api.toggleStation(station.code);
+        S.setSTN(current => current.map(item => (item.code === station.code ? updated : item)));
+        S.toast(`${station.name} ${updated.active ? 'activated' : 'deactivated'}`);
+      } catch (error) {
+        S.toast(error instanceof Error ? error.message : 'Could not update station status.', 'err');
+      }
     },
   );
 

@@ -23,3 +23,29 @@ export function checkOfficerStation(officerProfile, stationProfile) {
   }
   return { officer: { id: officerProfile.id, name: officerProfile.name, rank: officerProfile.rank || '' } };
 }
+
+// Re-validates a previously verified officer stored on a station session against current DB state.
+// Ensures deactivated, deleted, or transferred officers cannot continue using an older session.
+export function validateSessionOfficer(sessionOfficer, liveOfficerProfile, liveOfficerUser, stationProfile) {
+  if (!sessionOfficer?.id) {
+    return { valid: false, reason: 'missing_session_officer' };
+  }
+  if (!liveOfficerProfile || liveOfficerProfile.active === false) {
+    return { valid: false, reason: 'officer_inactive' };
+  }
+  if (!liveOfficerUser || liveOfficerUser.active !== true || liveOfficerUser.role !== 'officer') {
+    return { valid: false, reason: 'user_inactive' };
+  }
+  if (!stationProfile?.stationCode || liveOfficerProfile.stationCode !== stationProfile.stationCode) {
+    return { valid: false, reason: 'station_mismatch' };
+  }
+  return {
+    valid: true,
+    officer: {
+      ...sessionOfficer,
+      id: liveOfficerProfile.id,
+      name: liveOfficerProfile.name,
+      rank: liveOfficerProfile.rank || '',
+    },
+  };
+}

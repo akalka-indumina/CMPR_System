@@ -1,8 +1,8 @@
-import 'dotenv/config';
-import { pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
+import { config } from './config.js';
+import { hashPasswordSync, isStrongPassword, STRONG_PASSWORD_ERROR } from './passwords.js';
 
-const HASH_ITERATIONS = 120000;
 const stdin = process.stdin;
 const stdout = process.stdout;
 
@@ -48,35 +48,35 @@ const prompt = (label, hidden = false) => new Promise((resolve, reject) => {
   stdin.on('data', onData);
 });
 
-const salt = randomBytes(16);
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const client = new MongoClient(
-  process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017',
-  { serverSelectionTimeoutMS: 5000 },
-);
+const client = new MongoClient(config.mongodbUri, { serverSelectionTimeoutMS: 5000 });
 
 try {
   const name = await prompt('Administrator name: ');
   const email = (await prompt('Administrator email: ')).toLowerCase();
   const tel = await prompt('Phone number: ');
   const addr = await prompt('Address: ');
-  const password = await prompt('Password (minimum 8 characters, hidden): ', true);
+  const password = await prompt('Strong password (8+ chars, upper, lower, number, special, no spaces; hidden): ', true);
   const confirmPassword = await prompt('Confirm password (hidden): ', true);
 
   if (!name || !tel || !addr || !emailPattern.test(email)) {
     throw new Error('Provide a name, valid email, phone number, and address.');
   }
-  if (password.length < 8 || password !== confirmPassword) {
-    throw new Error('Password must be at least 8 characters and both entries must match.');
+  if (!isStrongPassword(password)) {
+    throw new Error(STRONG_PASSWORD_ERROR);
+  }
+  if (password !== confirmPassword) {
+    throw new Error('Passwords do not match.');
   }
 
-  const db = (await client.connect()).db(process.env.MONGODB_DB || 'cmpr');
-  const existing = await db.collection('users').findOne({ email: { $regex: `^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } });
+  const db = (await client.connect()).db(config.mongodbDb);
+  const existing = await db.collection('users').findOne({
+    email: { $regex: `^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+  });
   if (existing) throw new Error('An account already uses this email address.');
 
   const id = `ADM-${randomUUID()}`;
-  const passwordSalt = salt.toString('hex');
-  const passwordHash = pbkdf2Sync(password, salt, HASH_ITERATIONS, 32, 'sha256').toString('hex');
+  const { passwordSalt, passwordHash } = hashPasswordSync(password);
   const profile = { _id: id, id, name, tel, addr, _order: 0 };
   const user = {
     _id: id,
@@ -96,6 +96,7 @@ try {
     await db.collection('administrators').deleteOne({ _id: id });
     throw error;
   }
+  await db.collection('meta').updateOne({ _id: 'seeded' }, { $setOnInsert: { at: new Date() } }, { upsert: true });
   console.log('Administrator account created. You can now sign in to the staff portal.');
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Administrator setup failed.');

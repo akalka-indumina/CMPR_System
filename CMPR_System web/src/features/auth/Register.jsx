@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { h } from '../../lib/h';
 import { Fld, Sel } from '../../components/ui/Primitives';
+import { PasswordStrength } from '../../components/ui/PasswordStrength';
 import { B1, B2, INP } from '../../lib/constants';
-import { createUniqueId } from '../../lib/helpers';
-import { hashPassword } from '../../lib/credentials';
+import { encodeRegistrationDocuments } from '../../lib/appData';
+import * as api from '../../lib/api';
+import { checkPassword } from '../../lib/stationAccounts';
 import {
   CITIZEN_GENDERS,
-  nextRegistrationReference,
   normalizeIdentityNumber,
   SRI_LANKA_DISTRICTS,
 } from '../../lib/registration';
@@ -16,29 +17,47 @@ const DRIVING_LICENCE_PATTERN = /^(?=.*\d)[A-Z0-9]{5,20}$/;
 const IMAGE_SIZE_LIMIT = 5 * 1024 * 1024;
 const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png'];
 
-const createForm = application => ({
-  fullName: application?.fullName || '',
-  identityNumber: application?.identityNumber || application?.nic || '',
-  dateOfBirth: application?.dateOfBirth || '',
-  gender: application?.gender || '',
-  email: application?.email || '',
-  mobile: application?.mobile || '',
-  address: application?.address || '',
-  district: application?.district || '',
-  documentType: application?.documentType || 'NIC',
+const EMPTY_FORM = {
+  fullName: '',
+  identityNumber: '',
+  dateOfBirth: '',
+  gender: '',
+  email: '',
+  mobile: '',
+  address: '',
+  district: '',
+  documentType: 'NIC',
   password: '',
   confirmPassword: '',
-});
+};
 
-export function Register({ go, toast, users = [], citizens = [], applications = [], previousApplication, onSubmit }) {
-  const [form, setForm] = useState(() => createForm(previousApplication));
+export function Register({ go, toast, reapplyRef = '', reapplyPrefill = null, reapplyReason = '', onSubmitted }) {
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [previousRejection, setPreviousRejection] = useState(reapplyReason || '');
   const [errors, setErrors] = useState({});
   const [images, setImages] = useState({});
   const [previews, setPreviews] = useState({});
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
   const imageSlots = form.documentType === 'NIC'
     ? [['front', 'NIC Front Side Image'], ['back', 'NIC Back Side Image']]
     : [['licence', 'Driving Licence Image']];
+
+  useEffect(() => {
+    if (!reapplyRef) return;
+    if (reapplyReason) setPreviousRejection(reapplyReason);
+    if (reapplyPrefill) {
+      setForm(current => ({
+        ...current,
+        fullName: reapplyPrefill.fullName || '',
+        dateOfBirth: reapplyPrefill.dateOfBirth || '',
+        gender: reapplyPrefill.gender || '',
+        district: reapplyPrefill.district || '',
+        documentType: reapplyPrefill.documentType || 'NIC',
+      }));
+    }
+  }, [reapplyRef, reapplyPrefill, reapplyReason]);
 
   useEffect(() => {
     const urls = Object.fromEntries(Object.entries(images).map(([slot, file]) => [slot, URL.createObjectURL(file)]));
@@ -112,30 +131,13 @@ export function Register({ go, toast, users = [], citizens = [], applications = 
       || form.dateOfBirth > new Date().toISOString().slice(0, 10)
     )) nextErrors.dateOfBirth = 'Enter a valid date that is not in the future.';
     if (form.mobile && !/^\+?[\d\s()-]{7,20}$/.test(form.mobile.trim())) nextErrors.mobile = 'Enter a valid mobile number.';
-    if (form.password && form.password.length < 8) nextErrors.password = 'Use at least 8 characters.';
+    if (form.password && !checkPassword(form.password).strong) {
+      nextErrors.password = 'Password must meet all strong password requirements below.';
+    }
     if (form.password !== form.confirmPassword) nextErrors.confirmPassword = 'Passwords do not match.';
     imageSlots.forEach(([slot]) => {
       if (!images[slot]) nextErrors[`image_${slot}`] = 'This image is required.';
     });
-
-    const activeApplications = applications.filter(application => (
-      ['Pending Review', 'Resubmitted'].includes(application.status)
-      && application.id !== previousApplication?.id
-    ));
-    if (email && (users.some(user => user.role !== 'station' && user.email.trim().toLowerCase() === email)
-      || activeApplications.some(application => application.email.trim().toLowerCase() === email))) {
-      nextErrors.email = 'An application or account already uses this email.';
-    }
-    const duplicateApprovedIdentity = identityNumber && citizens.some(user => (
-      normalizeIdentityNumber(user.identityNumber || user.nic) === identityNumber
-    ));
-    if (duplicateApprovedIdentity) {
-      nextErrors.identityNumber = 'An approved Citizen account already uses this identity number.';
-    } else if (identityNumber && activeApplications.some(application => (
-      normalizeIdentityNumber(application.identityNumber || application.nic) === identityNumber
-    ))) {
-      nextErrors.identityNumber = 'An active application already uses this identity number.';
-    }
 
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
@@ -145,28 +147,9 @@ export function Register({ go, toast, users = [], citizens = [], applications = 
 
     setSubmitting(true);
     try {
-      const { passwordSalt, passwordHash } = await hashPassword(form.password);
-      const submittedAt = new Date().toISOString();
-      const applicantId = previousApplication?.applicantId || createUniqueId('APPL');
-      const status = previousApplication ? 'Resubmitted' : 'Pending Review';
-      const referenceNumber = nextRegistrationReference(applications);
-      const id = createUniqueId('APP');
-      const reviewHistory = [
-        ...(previousApplication?.reviewHistory || []),
-        {
-          status,
-          at: submittedAt,
-          actorId: applicantId,
-          actorName: form.fullName.trim(),
-          note: previousApplication ? 'Corrected application resubmitted.' : 'Application submitted for review.',
-        },
-      ];
-      const application = {
-        id,
-        referenceNumber,
-        applicantId,
+      const documents = await encodeRegistrationDocuments(images);
+      const result = await api.submitRegistration({
         fullName: form.fullName.trim(),
-        nic: form.documentType === 'NIC' ? identityNumber : '',
         identityNumber,
         dateOfBirth: form.dateOfBirth,
         gender: form.gender,
@@ -175,20 +158,12 @@ export function Register({ go, toast, users = [], citizens = [], applications = 
         address: form.address.trim(),
         district: form.district,
         documentType: form.documentType,
-        documentSlots: imageSlots.map(([slot]) => slot),
-        submittedAt,
-        status,
-        reviewHistory,
-        previousApplicationId: previousApplication?.id || '',
-        rejectionReason: '',
-        reviewedById: '',
-        reviewedByName: '',
-        reviewedAt: '',
-        passwordSalt,
-        passwordHash,
-      };
-      await onSubmit(application, images);
+        password: form.password,
+        previousReferenceNumber: reapplyRef || '',
+        documents,
+      });
       toast('Application submitted. Your identity verification is under review.');
+      onSubmitted(result.application.referenceNumber, result.application.lookupToken || '');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not submit the application.', 'err');
     } finally {
@@ -198,27 +173,27 @@ export function Register({ go, toast, users = [], citizens = [], applications = 
 
   return h`<div className="min-h-screen flex items-center justify-center p-4"><div className="w-full max-w-3xl bg-cd border border-bd rounded-xl p-6 space-y-4">
     <div><h1 className="font-bold text-lg">Citizen registration</h1><p className="text-mu text-xs mt-1">Provide your details exactly as they appear on your identity document. Your application will be reviewed by a police administrator.</p></div>
-    ${previousApplication&&h`<div className="rounded-lg border border-orange-500/40 bg-orange-500/10 p-3 text-sm"><b className="text-orange-400">Previous rejection:</b> ${previousApplication.rejectionReason}</div>`}
+    ${previousRejection && h`<div className="rounded-lg border border-orange-500/40 bg-orange-500/10 p-3 text-sm"><b className="text-orange-400">Previous rejection:</b> ${previousRejection}</div>`}
     <div><h2 className="font-semibold text-sm mb-3">Personal Information</h2><div className="grid sm:grid-cols-2 gap-3">
       <${Fld} l="Full Name" err=${errors.fullName}><input className=${INP} value=${form.fullName} onChange=${setField('fullName')}/><//>
       <${Fld} l=${form.documentType === 'NIC' ? 'NIC Number' : 'Driving Licence Number'} err=${errors.identityNumber}><input className=${INP} autoComplete="off" value=${form.identityNumber} onChange=${setField('identityNumber')}/><//>
       <${Fld} l="Date of Birth" err=${errors.dateOfBirth}><input type="date" className=${INP} value=${form.dateOfBirth} onChange=${setField('dateOfBirth')}/><//>
-      <${Fld} l="Gender" err=${errors.gender}><${Sel} v=${form.gender} set=${value=>{setForm(current=>({...current,gender:value}));setErrors(current=>({...current,gender:''}))}} opts=${CITIZEN_GENDERS} ph="Select Gender"/><//>
+      <${Fld} l="Gender" err=${errors.gender}><${Sel} v=${form.gender} set=${value => { setForm(current => ({ ...current, gender: value })); setErrors(current => ({ ...current, gender: '' })); }} opts=${CITIZEN_GENDERS} ph="Select Gender"/><//>
       <${Fld} l="Email Address" err=${errors.email}><input type="email" className=${INP} value=${form.email} onChange=${setField('email')}/><//>
       <${Fld} l="Mobile Number" err=${errors.mobile}><input type="tel" className=${INP} value=${form.mobile} onChange=${setField('mobile')}/><//>
       <div className="sm:col-span-2"><${Fld} l="Residential Address" err=${errors.address}><textarea rows="2" className=${INP} value=${form.address} onChange=${setField('address')}></textarea><//></div>
-      <${Fld} l="District" err=${errors.district}><${Sel} v=${form.district} set=${value=>{setForm(current=>({...current,district:value}));setErrors(current=>({...current,district:''}))}} opts=${SRI_LANKA_DISTRICTS} ph="Select District"/><//>
+      <${Fld} l="District" err=${errors.district}><${Sel} v=${form.district} set=${value => { setForm(current => ({ ...current, district: value })); setErrors(current => ({ ...current, district: '' })); }} opts=${SRI_LANKA_DISTRICTS} ph="Select District"/><//>
     </div></div>
     <div><h2 className="font-semibold text-sm mb-3">Identity Document Information</h2><div className="grid sm:grid-cols-2 gap-3">
-      <${Fld} l="Document Type"><${Sel} v=${form.documentType} set=${changeDocumentType} opts=${['NIC','Driving Licence']}/><//>
-      ${imageSlots.map(([slot,label])=>h`<div key=${slot} className="sm:col-span-2"><${Fld} l=${label} err=${errors['image_'+slot]}><input type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" className=${INP} onChange=${event=>selectImage(slot,event)}/><//>${images[slot]&&h`<div className="mt-2 flex items-center gap-3"><img src=${previews[slot]} alt=${label+' preview'} className="h-24 max-w-40 rounded border border-bd object-contain"/><span className="text-xs text-mu truncate">${images[slot].name}</span><button type="button" className=${B2} onClick=${()=>removeImage(slot)}>Remove</button></div>`}</div>`)}
-      <p className="sm:col-span-2 text-xs text-mu">JPG, JPEG, or PNG only; maximum 5 MB per image. Use fictional documents only. Local development shares images through a temporary Vite cache for staff review.</p>
+      <${Fld} l="Document Type"><${Sel} v=${form.documentType} set=${changeDocumentType} opts=${['NIC', 'Driving Licence']}/><//>
+      ${imageSlots.map(([slot, label]) => h`<div key=${slot} className="sm:col-span-2"><${Fld} l=${label} err=${errors['image_' + slot]}><input type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" className=${INP} onChange=${event => selectImage(slot, event)}/><//>${images[slot] && h`<div className="mt-2 flex items-center gap-3"><img src=${previews[slot]} alt=${label + ' preview'} className="h-24 max-w-40 rounded border border-bd object-contain"/><span className="text-xs text-mu truncate">${images[slot].name}</span><button type="button" className=${B2} onClick=${() => removeImage(slot)}>Remove</button></div>`}</div>`)}
+      <p className="sm:col-span-2 text-xs text-mu">JPG, JPEG, or PNG only; maximum 5 MB per image. Uploaded identity images are accessible only to authenticated Super Administrators and removed after review.</p>
     </div></div>
     <div><h2 className="font-semibold text-sm mb-3">Account Information</h2><div className="grid sm:grid-cols-2 gap-3">
-      <${Fld} l="Password" err=${errors.password}><input type="password" className=${INP} value=${form.password} onChange=${setField('password')}/><//>
-      <${Fld} l="Confirm Password" err=${errors.confirmPassword}><input type="password" className=${INP} value=${form.confirmPassword} onChange=${setField('confirmPassword')}/><//>
+      <${Fld} l="Password" err=${errors.password}><div className="relative"><input type=${showPassword ? 'text' : 'password'} autoComplete="new-password" className=${INP + ' pr-14'} value=${form.password} onChange=${setField('password')}/><button type="button" className="absolute right-2.5 top-2 text-xs text-mu hover:text-tx" onClick=${() => setShowPassword(v => !v)}>${showPassword ? 'Hide' : 'Show'}</button></div><//>
+      <${Fld} l="Confirm Password" err=${errors.confirmPassword}><input type=${showPassword ? 'text' : 'password'} autoComplete="new-password" className=${INP} value=${form.confirmPassword} onChange=${setField('confirmPassword')}/><//>
+      <${PasswordStrength} value=${form.password}/>
     </div></div>
-    <div className="flex flex-wrap gap-2 justify-end"><button className=${B2} onClick=${()=>go('login')}>Back to sign in</button><button className=${B1} disabled=${submitting} onClick=${submit}>${submitting?'Submitting...':'Submit for verification'}</button></div>
-    <p className="text-xs text-mu">Secure identity-document storage and verification require a protected backend. Uploaded images in local development are stored in the local development cache until reviewed.</p>
+    <div className="flex flex-wrap gap-2 justify-end"><button className=${B2} onClick=${() => go('login')}>Back to sign in</button><button className=${B1} disabled=${submitting} onClick=${submit}>${submitting ? 'Submitting...' : 'Submit for verification'}</button></div>
   </div></div>`;
 }

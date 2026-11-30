@@ -5,9 +5,8 @@ import { PasswordStrength } from '../../components/ui/PasswordStrength';
 import { Bar, Card, Fld, Modal, Pg, Sel } from '../../components/ui/Primitives';
 import { Tbl } from '../../components/ui/Table';
 import { B1, B2, INP } from '../../lib/constants';
-import { createUniqueId } from '../../lib/helpers';
-import { hashPassword } from '../../lib/credentials';
 import { POLICE_RANKS, checkPassword } from '../../lib/stationAccounts';
+import * as api from '../../lib/api';
 
 const OFFICER_ID_PATTERN = /^SLP-\d{6}$/;
 const PHONE_PATTERN = /^(?:\+94|0)\d{9}$/;
@@ -22,6 +21,7 @@ export function PoliceOfficers({ S }) {
   const [view, setView] = useState(null);
   const [errors, setErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const stations = useMemo(() => S.STN.filter(station => station.active !== false), [S.STN]);
   const districts = useMemo(
@@ -46,7 +46,6 @@ export function PoliceOfficers({ S }) {
     [stations, data.district],
   );
 
-  // An Officer ID may be used by one officer only (not case sensitive).
   const idTaken = id => S.OFF.some(officer => officer.id.toLowerCase() === id.trim().toLowerCase());
   const typedId = (data.id || '').trim();
   const idMessage = form && !form.edit && typedId
@@ -100,7 +99,7 @@ export function PoliceOfficers({ S }) {
     if (!values.rank) nextErrors.rank = 'Select a rank';
     if (!values.district) nextErrors.district = 'Select a district';
     if (!station) nextErrors.stationCode = 'Select a police station';
-    if (!form.edit || values.pw || !existingUser?.passwordHash) {
+    if (!form.edit || values.pw || !existingUser?.hasPassword) {
       if (!values.pw) nextErrors.pw = 'A password is required';
       else if (!checkPassword(values.pw).strong) nextErrors.pw = 'Password is not strong enough';
     }
@@ -111,61 +110,57 @@ export function PoliceOfficers({ S }) {
       return;
     }
 
+    setSaving(true);
     try {
-      const officerId = form.edit ? values.id : id;
-      const credentials = values.pw ? await hashPassword(values.pw) : {
-        passwordSalt: existingUser.passwordSalt,
-        passwordHash: existingUser.passwordHash,
-      };
-      const profile = {
-        id: officerId,
+      const payload = {
+        id: form.edit ? values.id : id,
         name: values.name.trim(),
-        rank: values.rank,
+        email,
         tel,
-        district: station.district,
-        station: station.name,
+        rank: values.rank,
         stationCode: station.code,
         active: Boolean(values.active),
+        ...(values.pw ? { password: values.pw } : {}),
       };
-      const authUser = {
-        id: existingUser?.id || createUniqueId('USR'),
-        email,
-        ...credentials,
-        role: 'officer',
-        profileId: officerId,
-        active: profile.active,
-      };
-      S.setOFF(current => form.edit
-        ? current.map(item => item.id === officerId ? { ...item, ...profile } : item)
-        : [profile, ...current]);
-      S.setU(current => existingUser
-        ? current.map(user => user.id === existingUser.id ? authUser : user)
-        : [...current, authUser]);
+      const res = form.edit
+        ? await api.updateOfficer(values.id, payload)
+        : await api.createOfficer(payload);
+
+      S.setOFF(current => (form.edit
+        ? current.map(item => (item.id === res.officer.id ? { ...item, ...res.officer } : item))
+        : [res.officer, ...current]));
+      S.setU(current => (existingUser
+        ? current.map(user => (user.id === existingUser.id ? res.user : user))
+        : [...current, res.user]));
       setForm(null);
-      S.toast(form.edit ? `Officer ${officerId} updated` : `Officer ${officerId} created`);
+      S.toast(form.edit ? `Officer ${res.officer.id} updated` : `Officer ${res.officer.id} created`);
     } catch (error) {
       console.error('Officer could not be saved.', error);
       S.toast(error instanceof Error ? error.message : 'Officer could not be saved.', 'err');
+    } finally {
+      setSaving(false);
     }
   };
 
   const toggle = officer => {
     const authUser = S.USERS.find(user => user.role === 'officer' && user.profileId === officer.id);
-    if (!officer.active && !authUser?.passwordHash) {
+    if (!officer.active && !authUser?.hasPassword) {
       S.toast('Set a password before activating this officer.', 'err');
       return;
     }
     const active = !officer.active;
-    S.ask(`${active ? 'Activate' : 'Deactivate'} ${officer.name}?`, () => {
-      S.setOFF(current => current.map(item => item.id === officer.id ? { ...item, active } : item));
-      S.setU(current => current.map(user => (
-        user.role === 'officer' && user.profileId === officer.id ? { ...user, active } : user
-      )));
-      S.toast(`${officer.name} ${active ? 'activated' : 'deactivated'}`);
+    S.ask(`${active ? 'Activate' : 'Deactivate'} ${officer.name}?`, async () => {
+      try {
+        const res = await api.updateOfficer(officer.id, { active });
+        S.setOFF(current => current.map(item => (item.id === officer.id ? { ...item, ...res.officer } : item)));
+        S.setU(current => current.map(user => (user.role === 'officer' && user.profileId === officer.id ? res.user : user)));
+        S.toast(`${officer.name} ${active ? 'activated' : 'deactivated'}`);
+      } catch (error) {
+        S.toast(error instanceof Error ? error.message : 'Could not update officer status.', 'err');
+      }
     });
   };
 
-  // Keep a rank that is not in the official list selectable while editing an older record.
   const rankOptions = data.rank && !POLICE_RANKS.includes(data.rank) ? [data.rank, ...POLICE_RANKS] : POLICE_RANKS;
 
   return h`
@@ -262,7 +257,7 @@ export function PoliceOfficers({ S }) {
       </div>
       <div className="flex justify-end gap-2 mt-4">
         <button className=${B2} onClick=${() => setForm(null)}>Cancel</button>
-        <button className=${B1} onClick=${save}>Save police officer</button>
+        <button className=${B1} disabled=${saving} onClick=${save}>${saving ? 'Saving...' : 'Save police officer'}</button>
       </div>
     <//>`}
   `;

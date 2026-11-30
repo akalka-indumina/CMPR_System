@@ -1,14 +1,15 @@
-import 'dotenv/config';
-import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { MongoClient } from 'mongodb';
 import { EJSON } from 'bson';
+import { config } from './config.js';
+import { hashPasswordSync } from './passwords.js';
+import { PROFILE_COLLECTIONS } from './roles.js';
 import { validateData } from './store.js';
 
 const APPLY = process.argv.includes('--apply');
-const DATABASE = process.env.MONGODB_DB || 'cmpr';
-const URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
+const DATABASE = config.mongodbDb;
+const URI = config.mongodbUri;
 const DATA_COLLECTIONS = [
   'complaints',
   'users',
@@ -21,12 +22,6 @@ const DATA_COLLECTIONS = [
   'audit',
   'registrationApplications',
 ];
-const PROFILE_COLLECTIONS = {
-  admin: 'administrators',
-  station: 'accounts',
-  officer: 'officers',
-  citizen: 'citizens',
-};
 const SEEDED_PROFILE_IDS = new Set([
   'SA-001', 'SA-N01', 'SA-C01', 'SA-K01', 'SA-G01',
   'O-1001', 'O-1002', 'O-1003', 'O-1004', 'O-2001', 'O-3001',
@@ -38,23 +33,17 @@ const SEEDED_COMPLAINT_IDS = new Set(
 const SEEDED_NOTIFICATION_IDS = new Set(['NTF-001', 'NTF-002', 'NTF-003', 'NTF-004', 'NTF-005', 'NTF-006']);
 const SEEDED_AUDIT_IDS = new Set(['ACT-9001', 'ACT-9002', 'ACT-9003', 'ACT-9004', 'ACT-9005', 'ACT-9006', 'ACT-9007', 'ACT-9008']);
 const LEGACY_SLOT_ROLES = new Set(['admin', 'station', 'officer', 'citizen', 'citizens']);
-const HASH_ITERATIONS = 120000;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const cleanFields = (record, removed) => Object.fromEntries(
   Object.entries(record).filter(([key]) => !removed.has(key)),
 );
-const hashLegacyPassword = password => {
-  const passwordSalt = randomBytes(16).toString('hex');
-  const passwordHash = pbkdf2Sync(password, Buffer.from(passwordSalt, 'hex'), HASH_ITERATIONS, 32, 'sha256').toString('hex');
-  return { passwordSalt, passwordHash };
-};
 const getCredentials = record => {
   if (typeof record.passwordSalt === 'string' && record.passwordSalt
     && typeof record.passwordHash === 'string' && record.passwordHash) {
     return { passwordSalt: record.passwordSalt, passwordHash: record.passwordHash };
   }
-  if (typeof record.password === 'string' && record.password) return hashLegacyPassword(record.password);
+  if (typeof record.password === 'string' && record.password) return hashPasswordSync(record.password);
   return null;
 };
 const getProfileId = user => user.profileId || user.id;
@@ -66,7 +55,6 @@ const uniqueById = (records, field = 'id') => {
     byId.set(id, { ...(byId.get(id) || {}), ...record });
   }
   return [...byId.values()];
-
 };
 
 function migrate(source) {

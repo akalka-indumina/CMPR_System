@@ -1,4 +1,12 @@
-export const TODAY='2026-11-11';
+export const getTodayISO = (timeZone = 'Asia/Colombo') => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date())
+      .map(part => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
 export const ST=['Submitted','Received','Under Review','Additional Info Requested','Accepted','Assigned','Under Investigation','Investigation Completed','Resolved / Closed','Rejected'];
 export const SC={Submitted:'y',Received:'y','Under Review':'o','Additional Info Requested':'o',Accepted:'s',Assigned:'p','Under Investigation':'r','Investigation Completed':'g','Resolved / Closed':'g',Rejected:'x'};
 export const BG={y:'bg-yellow-500/15 text-yellow-400',o:'bg-orange-500/15 text-orange-400',s:'bg-sky-400/15 text-sky-400',p:'bg-purple-500/15 text-purple-400',r:'bg-red-500/15 text-red-400',g:'bg-green-500/15 text-green-400',x:'bg-gray-500/20 text-gray-400'};

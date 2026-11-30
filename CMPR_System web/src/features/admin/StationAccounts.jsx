@@ -4,10 +4,9 @@ import { Bd } from '../../components/ui/Badge';
 import { Bar, Card, Fld, Modal, Pg, Sel } from '../../components/ui/Primitives';
 import { Tbl } from '../../components/ui/Table';
 import { B1, B2, INP } from '../../lib/constants';
-import { createUniqueId } from '../../lib/helpers';
-import { hashPassword } from '../../lib/credentials';
 import { PasswordStrength } from '../../components/ui/PasswordStrength';
 import { buildAccountId, checkPassword } from '../../lib/stationAccounts';
+import * as api from '../../lib/api';
 
 const READ_ONLY = INP + ' opacity-80 cursor-not-allowed';
 
@@ -19,6 +18,7 @@ export function StationAccounts({ S }) {
   const [view, setView] = useState(null);
   const [errors, setErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const stations = useMemo(() => S.STN.filter(station => station.active !== false), [S.STN]);
   const districts = useMemo(
@@ -43,7 +43,8 @@ export function StationAccounts({ S }) {
     [stations, data.district],
   );
   const station = S.STN.find(item => item.code === data.stationCode);
-  const accountId = form?.edit ? data.id : (station ? buildAccountId(S.ACC, station.district, station.name) : '');
+  // Preview only; the authoritative unique Account ID is generated on the server when saving.
+  const accountIdPreview = form?.edit ? data.id : (station ? `${buildAccountId(S.ACC, station.district, station.name)} (preview)` : '');
 
   const update = changes => setForm(current => ({ ...current, data: { ...current.data, ...changes } }));
 
@@ -66,7 +67,7 @@ export function StationAccounts({ S }) {
       if (!values.district) nextErrors.district = 'Select a district';
       if (!station) nextErrors.stationCode = 'Select a police station';
     }
-    if (!form.edit || values.pw || !existingUser?.passwordHash) {
+    if (!form.edit || values.pw || !existingUser?.hasPassword) {
       if (!values.pw) nextErrors.pw = 'A password is required';
       else if (!checkPassword(values.pw).strong) nextErrors.pw = 'Password is not strong enough';
     }
@@ -77,50 +78,54 @@ export function StationAccounts({ S }) {
       return;
     }
 
+    setSaving(true);
     try {
-      const id = form.edit ? values.id : buildAccountId(S.ACC, station.district, station.name);
-      const credentials = values.pw ? await hashPassword(values.pw) : {
-        passwordSalt: existingUser.passwordSalt,
-        passwordHash: existingUser.passwordHash,
-      };
-      const profile = form.edit
-        ? { id, name: id, district: values.district, station: values.station, stationCode: values.stationCode, tel: values.tel, active: Boolean(values.active) }
-        : { id, name: id, district: station.district, station: station.name, stationCode: station.code, tel: station.tel || '', active: Boolean(values.active) };
-      const authUser = {
-        id: existingUser?.id || createUniqueId('USR'),
-        email: (station?.email || existingUser?.email || '').trim().toLowerCase(),
-        ...credentials,
-        role: 'station',
-        profileId: id,
-        active: profile.active,
-      };
-      S.setACC(current => form.edit
-        ? current.map(item => item.id === id ? { ...item, ...profile } : item)
-        : [profile, ...current]);
-      S.setU(current => existingUser
-        ? current.map(user => user.id === existingUser.id ? authUser : user)
-        : [...current, authUser]);
-      setForm(null);
-      S.toast(form.edit ? `Station account ${id} updated` : `Station account ${id} created`);
+      if (form.edit) {
+        const res = await api.updateStationAccount(values.id, {
+          active: Boolean(values.active),
+          ...(values.pw ? { password: values.pw } : {}),
+        });
+        S.setACC(current => current.map(item => (item.id === res.account.id ? { ...item, ...res.account } : item)));
+        S.setU(current => (existingUser
+          ? current.map(user => (user.id === existingUser.id ? res.user : user))
+          : [...current, res.user]));
+        setForm(null);
+        S.toast(`Station account ${res.account.id} updated`);
+      } else {
+        const res = await api.createStationAccount({
+          stationCode: station.code,
+          password: values.pw,
+          active: Boolean(values.active),
+        });
+        S.setACC(current => [res.account, ...current]);
+        S.setU(current => [...current, res.user]);
+        setForm(null);
+        S.toast(`Station account ${res.account.id} created`);
+      }
     } catch (error) {
       console.error('Station account could not be saved.', error);
       S.toast(error instanceof Error ? error.message : 'Station account could not be saved.', 'err');
+    } finally {
+      setSaving(false);
     }
   };
 
   const toggle = account => {
     const authUser = S.USERS.find(user => user.role === 'station' && user.profileId === account.id);
-    if (!account.active && !authUser?.passwordHash) {
+    if (!account.active && !authUser?.hasPassword) {
       S.toast('Set a password before activating this account.', 'err');
       return;
     }
     const active = !account.active;
-    S.ask(`${active ? 'Activate' : 'Deactivate'} ${account.id}?`, () => {
-      S.setACC(current => current.map(item => item.id === account.id ? { ...item, active } : item));
-      S.setU(current => current.map(user => (
-        user.role === 'station' && user.profileId === account.id ? { ...user, active } : user
-      )));
-      S.toast(`${account.id} ${active ? 'activated' : 'deactivated'}`);
+    S.ask(`${active ? 'Activate' : 'Deactivate'} ${account.id}?`, async () => {
+      try {
+        const res = await api.updateStationAccount(account.id, { active });
+        S.setACC(current => current.map(item => (item.id === account.id ? { ...item, ...res.account } : item)));
+        S.setU(current => current.map(user => (user.role === 'station' && user.profileId === account.id ? res.user : user)));
+        S.toast(`${account.id} ${active ? 'activated' : 'deactivated'}`);
+      } catch (error) {
+        S.toast(error instanceof Error ? error.message : 'Could not update account status.', 'err');
+      }
     });
   };
 
@@ -177,8 +182,8 @@ export function StationAccounts({ S }) {
               .map(item => h`<option key=${item.code} value=${item.code}>${item.name}</option>`)}
           </select>
         <//>
-        <${Fld} l="Account ID (used to sign in)">
-          <input className=${READ_ONLY} readOnly value=${accountId} placeholder="Generated after selecting a station"/>
+        <${Fld} l="Account ID (assigned by server)">
+          <input className=${READ_ONLY} readOnly value=${accountIdPreview} placeholder="Assigned by server after selecting a station"/>
         <//>
         <${Fld} l="Account Status">
           <${Sel} v=${data.active ? 'Active' : 'Inactive'} set=${value => update({ active: value === 'Active' })} opts=${['Active', 'Inactive']}/>
@@ -205,7 +210,7 @@ export function StationAccounts({ S }) {
       </div>
       <div className="flex justify-end gap-2 mt-4">
         <button className=${B2} onClick=${() => setForm(null)}>Cancel</button>
-        <button className=${B1} onClick=${save}>Save station account</button>
+        <button className=${B1} disabled=${saving} onClick=${save}>${saving ? 'Saving...' : 'Save station account'}</button>
       </div>
     <//>`}
   `;

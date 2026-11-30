@@ -10,7 +10,7 @@
     "migrate:auth": "node src/migrateDatabase.js",
     "create-admin": "node src/createAdmin.js",
     "seed:stations": "node src/seedStations.js",
-    "test": "node test/rules.test.mjs"
+    "test": "node test/rules.test.mjs && node test/security-contracts.test.mjs"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

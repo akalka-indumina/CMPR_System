@@ -3,14 +3,12 @@
 //   npm run seed:stations            add missing stations, never touch existing ones
 //   npm run seed:stations -- --reset delete ALL existing stations first, then add the list
 //   npm run seed:stations -- --contacts  also overwrite address/phone/email of existing stations
-import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
 import { MongoClient } from 'mongodb';
+import { config } from './config.js';
 
 const RESET = process.argv.includes('--reset');
 const CONTACTS = process.argv.includes('--contacts');
-const URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
-const DB_NAME = process.env.MONGODB_DB || 'cmpr';
 
 const stations = JSON.parse(
   await readFile(new URL('./data/policeStations.json', import.meta.url), 'utf8'),
@@ -21,9 +19,9 @@ if (!Array.isArray(stations) || stations.length === 0) {
 const codes = new Set(stations.map(s => s.code));
 if (codes.size !== stations.length) throw new Error('Duplicate station codes in the JSON file.');
 
-const client = new MongoClient(URI, { serverSelectionTimeoutMS: 5000 });
+const client = new MongoClient(config.mongodbUri, { serverSelectionTimeoutMS: 5000 });
 try {
-  const db = (await client.connect()).db(DB_NAME);
+  const db = (await client.connect()).db(config.mongodbDb);
   const collection = db.collection('stations');
 
   if (RESET) {
@@ -50,7 +48,7 @@ try {
   const total = await collection.countDocuments();
   const districts = (await collection.distinct('district')).length;
   console.log(`Added ${result.upsertedCount} new station(s); ${stations.length - result.upsertedCount} already existed.`);
-  console.log(`Database "${DB_NAME}" now has ${total} stations in ${districts} districts.`);
+  console.log(`Database "${config.mongodbDb}" now has ${total} stations in ${districts} districts.`);
 } catch (error) {
   console.error('Seeding failed:', error.message);
   process.exitCode = 1;

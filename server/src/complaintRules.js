@@ -16,8 +16,17 @@ const STATION_REVIEW = ['Submitted', 'Received', 'Under Review', 'Additional Inf
 const OFFICER_ACTIVE = ['Assigned', 'Under Investigation'];
 const FINISHED = ['Resolved / Closed', 'Rejected'];
 
-// Today's date in Sri Lanka time, as YYYY-MM-DD.
-export const todayISO = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(now);
+// Today's date in Sri Lanka time, as YYYY-MM-DD (locale-safe via formatToParts).
+const ISO_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Colombo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+export const todayISO = (now = new Date()) => {
+  const parts = Object.fromEntries(ISO_FORMATTER.formatToParts(now).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
 
 // ---------- WHO CAN SEE A COMPLAINT ----------
 //  admin   -> every complaint
