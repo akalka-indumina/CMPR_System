@@ -13,7 +13,6 @@ import {
 } from '../../lib/registration';
 
 const NIC_PATTERN = /^(?:\d{9}[VX]|\d{12})$/;
-const DRIVING_LICENCE_PATTERN = /^(?=.*\d)[A-Z0-9]{5,20}$/;
 const IMAGE_SIZE_LIMIT = 5 * 1024 * 1024;
 const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png'];
 
@@ -40,9 +39,8 @@ export function Register({ go, toast, reapplyRef = '', reapplyPrefill = null, re
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const imageSlots = form.documentType === 'NIC'
-    ? [['front', 'NIC Front Side Image'], ['back', 'NIC Back Side Image']]
-    : [['licence', 'Driving Licence Image']];
+  const documentLabel = form.documentType === 'Driving Licence' ? 'Driving Licence' : 'NIC';
+  const imageSlots = [['front', `${documentLabel} Front Side Image`], ['back', `${documentLabel} Back Side Image`]];
 
   useEffect(() => {
     if (!reapplyRef) return;
@@ -71,7 +69,7 @@ export function Register({ go, toast, reapplyRef = '', reapplyPrefill = null, re
   };
 
   const changeDocumentType = type => {
-    setForm(current => ({ ...current, documentType: type, identityNumber: '' }));
+    setForm(current => ({ ...current, documentType: type }));
     setImages({});
     setErrors({});
   };
@@ -120,11 +118,8 @@ export function Register({ go, toast, reapplyRef = '', reapplyPrefill = null, re
     if (!CITIZEN_GENDERS.includes(form.gender)) nextErrors.gender = 'Select Male or Female.';
     if (!SRI_LANKA_DISTRICTS.includes(form.district)) nextErrors.district = 'Select a valid district.';
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) nextErrors.email = 'Enter a valid email address.';
-    if (form.identityNumber && form.documentType === 'NIC' && !NIC_PATTERN.test(identityNumber)) {
+    if (form.identityNumber && !NIC_PATTERN.test(identityNumber)) {
       nextErrors.identityNumber = 'Use 9 digits + V/X or 12 digits.';
-    }
-    if (form.identityNumber && form.documentType === 'Driving Licence' && !DRIVING_LICENCE_PATTERN.test(identityNumber)) {
-      nextErrors.identityNumber = 'Use 5–20 letters and digits, with at least one digit. Spaces and hyphens are allowed.';
     }
     if (form.dateOfBirth && (
       Number.isNaN(new Date(`${form.dateOfBirth}T00:00:00`).getTime())
@@ -176,7 +171,7 @@ export function Register({ go, toast, reapplyRef = '', reapplyPrefill = null, re
     ${previousRejection && h`<div className="rounded-lg border border-orange-500/40 bg-orange-500/10 p-3 text-sm"><b className="text-orange-400">Previous rejection:</b> ${previousRejection}</div>`}
     <div><h2 className="font-semibold text-sm mb-3">Personal Information</h2><div className="grid sm:grid-cols-2 gap-3">
       <${Fld} l="Full Name" err=${errors.fullName}><input className=${INP} value=${form.fullName} onChange=${setField('fullName')}/><//>
-      <${Fld} l=${form.documentType === 'NIC' ? 'NIC Number' : 'Driving Licence Number'} err=${errors.identityNumber}><input className=${INP} autoComplete="off" value=${form.identityNumber} onChange=${setField('identityNumber')}/><//>
+      <${Fld} l="NIC Number" err=${errors.identityNumber}><input className=${INP} autoComplete="off" value=${form.identityNumber} onChange=${setField('identityNumber')}/><//>
       <${Fld} l="Date of Birth" err=${errors.dateOfBirth}><input type="date" className=${INP} value=${form.dateOfBirth} onChange=${setField('dateOfBirth')}/><//>
       <${Fld} l="Gender" err=${errors.gender}><${Sel} v=${form.gender} set=${value => { setForm(current => ({ ...current, gender: value })); setErrors(current => ({ ...current, gender: '' })); }} opts=${CITIZEN_GENDERS} ph="Select Gender"/><//>
       <${Fld} l="Email Address" err=${errors.email}><input type="email" className=${INP} value=${form.email} onChange=${setField('email')}/><//>

@@ -37,15 +37,11 @@ const isSecureRequest = req => Boolean(
 );
 
 // Extract session token from HttpOnly cookie (portal-aware) or Authorization: Bearer header.
-function extractSessionToken(req) {
+export function extractSessionToken(req) {
   const cookies = parseCookies(req.headers.cookie || '');
   const portalHeader = String(req.headers['x-cmpr-portal'] || '').toLowerCase();
-  if (portalHeader === 'staff' && cookies[SESSION_COOKIES.staff]) {
-    return cookies[SESSION_COOKIES.staff];
-  }
-  if (portalHeader === 'public' && cookies[SESSION_COOKIES.public]) {
-    return cookies[SESSION_COOKIES.public];
-  }
+  if (portalHeader === 'staff') return cookies[SESSION_COOKIES.staff] || null;
+  if (portalHeader === 'public') return cookies[SESSION_COOKIES.public] || null;
   if (cookies[SESSION_COOKIES.staff]) return cookies[SESSION_COOKIES.staff];
   if (cookies[SESSION_COOKIES.public]) return cookies[SESSION_COOKIES.public];
 

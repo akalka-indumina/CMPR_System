@@ -81,7 +81,7 @@ The collections are now separate: `users` holds credentials and profile referenc
 ## Look at your data
 1. Open **MongoDB Compass**.
 2. Click **Connect** (address `mongodb://127.0.0.1:27017`).
-3. Open the database **cmpr**. Each box is one "collection": `complaints`, `users`, `administrators`, `citizens`, `stations`, `officers`, `accounts`, `notifications`, `audit`, `registrationApplications`, `registrationDocuments`.
+3. Open the database **cmpr**. Each box is one "collection": `complaints`, `users`, `administrators`, `citizens`, `stations`, `officers`, `accounts`, `notifications`, `audit`, `registrationApplications`, `registrationDocuments`, `serverLogs`.
 
 A collection is like a table, and each item inside is called a **document** (like a row).
 
@@ -179,5 +179,17 @@ What is recorded
 | Accounts | station account / officer created, updated, activated, deactivated, deleted; police stations added or changed |
 | Profile and security | name / phone / address / photo changes, email changed, password changed (by any role; the new email or password is never written to the log) |
 | Registrations | submitted, resubmitted, approved, rejected |
+
+## Separate server activity log
+
+The server also writes a separate append-only activity stream to the MongoDB collection `serverLogs`; this does not change or replace `auditLogs`. It records every HTTP request plus server startup/shutdown, with sequence, timestamp, method, path (without query parameters), status, duration, source IP, and authenticated role/user ID when available. Request/response bodies, passwords, tokens, and uploaded files are not recorded. The selected portal's own session cookie determines the actor; a public-portal request will not fall back to a staff session.
+
+Each entry includes the preceding entry's hash. To check for edits or missing entries, run from `server`:
+
+```
+npm run verify:server-log
+```
+
+The server exposes no API for reading, editing, or deleting this collection; it only appends entries. MongoDB database owners can still change or delete data. To prevent other direct database users from doing so, enable MongoDB authentication and grant engineers read-only access and the server account only the permissions it needs (including `find` and `insert` on `serverLogs`, not `update` or `remove`). The default local MongoDB setup in this guide has no authentication, so any process with local database access can change collections.
 
 Old entries of the previous browser-written audit list are copied into the new log once, the first time the server starts. Restart the server after updating.
