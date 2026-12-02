@@ -61,6 +61,14 @@ const regRouteBody = adminRoutesJs.slice(regRouteStart, regRouteStart + 3500);
 const recordIdx = regRouteBody.indexOf('await registrationLimiter.recordFailure(rateKey)');
 const dupCheckIdx = regRouteBody.indexOf("col('users').findOne");
 assert(recordIdx > 0 && dupCheckIdx > 0 && recordIdx < dupCheckIdx, 'registrationLimiter.recordFailure must run before DB duplicate lookups');
+assert(
+  indexJs.includes("req.method === 'POST' && req.path === '/api/registrations'"),
+  'registration uploads must bypass the default JSON body limit',
+);
+assert(
+  adminRoutesJs.includes("appRouter.post('/registrations', express.json({ limit: '20mb' })"),
+  'registration uploads must use the route-specific 20 MB JSON limit',
+);
 
 // 7. Registration status routes must be rate-limited and verified
 assert(adminRoutesJs.includes("appRouter.post('/registrations/status'"), 'verified POST /registrations/status route must exist');

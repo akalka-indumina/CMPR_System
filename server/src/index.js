@@ -1,7 +1,8 @@
 // index.js - starts the Express server and defines the URLs ("routes") React talks to.
 import express from 'express';
 import { config } from './config.js';
-import { connectDb, getDb } from './db.js';
+import { closeDb, connectDb, getDb } from './db.js';
+import { createServerLogWriter } from './serverLog.js';
 import {
   deleteDocuments, getDocuments, initialize, readAll, saveAll, saveDocuments, validateData,
 } from './store.js';
@@ -17,11 +18,37 @@ import {
 } from './security.js';
 
 const app = express();
+const serverLog = createServerLogWriter(() => getDb().collection('serverLogs'));
 app.disable('x-powered-by');
 app.use(securityHeaders);
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  const requestPath = req.originalUrl.split('?')[0];
+  const clientIp = req.ip || req.socket.remoteAddress || '';
+  res.once('finish', () => {
+    serverLog.append({
+      eventType: 'http_request',
+      method: req.method,
+      path: requestPath,
+      status: res.statusCode,
+      durationMs: Date.now() - startedAt,
+      actorId: req.auth?.user?.id || '',
+      actorRole: req.auth?.role || '',
+      errorType: req.serverLogErrorType || '',
+      clientIp,
+    }).catch(error => console.error('Server log could not be written:', error.message));
+  });
+  next();
+});
 app.use(createCorsMiddleware(config.corsOrigins));
 app.use(createCsrfMiddleware(config.corsOrigins));
-app.use(express.json({ limit: '2mb' }));
+const defaultJsonParser = express.json({ limit: '2mb' });
+app.use((req, res, next) => {
+  const registrationUpload = req.method === 'POST' && req.path === '/api/registrations';
+  const documentUpload = req.method === 'POST' && /^\/api\/documents\/[^/]+$/.test(req.path);
+  if (registrationUpload || documentUpload) return next();
+  return defaultJsonParser(req, res, next);
+});
 
 // Express 4 needs this small helper so errors inside async routes reach our error handler.
 const route = handler => (req, res, next) => handler(req, res, next).catch(next);
@@ -139,6 +166,7 @@ app.use('/api', (req, res) => fail(res, 404, 'Unknown API route.'));
 // --- Any error ends up here ---
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   console.error('Request failed:', err.message);
+  req.serverLogErrorType = err.name || 'Error';
   fail(res, err.status || 500, err.status === 413 ? 'Request is too large.' : 'Server error.');
 });
 
@@ -152,6 +180,7 @@ try {
     db.collection('complaints').createIndex({ citizenId: 1 }),
     db.collection('complaintEvidence').createIndex({ complaintId: 1 }),
     db.collection('auditLogs').createIndex({ seq: -1 }, { unique: true }),
+    db.collection('serverLogs').createIndex({ sequence: 1 }, { unique: true }),
     db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db.collection('rateLimits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     db.collection('registrationApplications').createIndex({ referenceNumber: 1 }),
@@ -169,4 +198,32 @@ try {
   console.error('Is MongoDB running? Check MONGODB_URI in server/.env\n');
   process.exit(1);
 }
-app.listen(config.port, () => console.log(`CMPR API running at http://localhost:${config.port}`));
+
+try {
+  await serverLog.append({ eventType: 'server_started' });
+} catch (error) {
+  console.error('Could not write server startup log:', error.message);
+  process.exit(1);
+}
+
+const server = app.listen(config.port, () => console.log(`CMPR API running at http://localhost:${config.port}`));
+let shutdownPromise;
+const shutdown = () => {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = new Promise((resolve, reject) => {
+    server.close(error => (error ? reject(error) : resolve()));
+  }).then(async () => {
+    await serverLog.flush();
+    try {
+      await serverLog.append({ eventType: 'server_stopping' });
+    } finally {
+      await closeDb();
+    }
+  }).catch(error => {
+    console.error('Graceful server shutdown failed:', error.message);
+    process.exitCode = 1;
+  });
+  return shutdownPromise;
+};
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);

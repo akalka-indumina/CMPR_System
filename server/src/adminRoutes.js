@@ -31,7 +31,6 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OFFICER_ID_PATTERN = /^SLP-\d{6}$/;
 const PHONE_PATTERN = /^(?:\+94|0)\d{9}$/;
 const NIC_PATTERN = /^(?:\d{9}[VX]|\d{12})$/;
-const DRIVING_LICENCE_PATTERN = /^(?=.*\d)[A-Z0-9]{5,20}$/;
 const GENDERS = new Set(['Male', 'Female']);
 const normalizeIdentityNumber = value => String(value || '').trim().toUpperCase().replace(/[\s-]/g, '');
 
@@ -615,11 +614,8 @@ appRouter.post('/registrations', express.json({ limit: '20mb' }), wrap(async (re
   if (!GENDERS.has(gender)) return fail(res, 400, 'Select Male or Female.');
   if (!DISTRICTS.includes(district)) return fail(res, 400, 'Select a valid district.');
   if (!EMAIL_PATTERN.test(email)) return fail(res, 400, 'Enter a valid email address.');
-  if (documentType === 'NIC' && !NIC_PATTERN.test(identityNumber)) {
+  if (!NIC_PATTERN.test(identityNumber)) {
     return fail(res, 400, 'Use 9 digits + V/X or 12 digits for NIC.');
-  }
-  if (documentType === 'Driving Licence' && !DRIVING_LICENCE_PATTERN.test(identityNumber)) {
-    return fail(res, 400, 'Enter a valid Driving Licence number.');
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) || dateOfBirth > todayISO()) {
     return fail(res, 400, 'Enter a valid date of birth that is not in the future.');
@@ -629,7 +625,7 @@ appRouter.post('/registrations', express.json({ limit: '20mb' }), wrap(async (re
     return fail(res, 400, 'Password must be at least 8 characters with uppercase, lowercase, a number, a special character, and no spaces.');
   }
 
-  const expectedSlots = documentType === 'NIC' ? ['front', 'back'] : ['licence'];
+  const expectedSlots = ['front', 'back'];
   if (!validateRegistrationDocuments(body.documents, expectedSlots)) {
     return fail(res, 400, 'Upload valid JPG or PNG identity document images (max 5 MB each).');
   }
@@ -688,7 +684,7 @@ appRouter.post('/registrations', express.json({ limit: '20mb' }), wrap(async (re
     referenceNumber,
     applicantId,
     fullName,
-    nic: documentType === 'NIC' ? identityNumber : '',
+    nic: identityNumber,
     identityNumber,
     dateOfBirth,
     gender,
@@ -841,7 +837,7 @@ appRouter.post('/registrations/:id/approve', requireAuth(['admin']), wrap(async 
     id: app.applicantId,
     status: 'Approved',
     name: app.fullName,
-    nic: app.documentType === 'NIC' ? identityNumber : '',
+    nic: identityNumber,
     identityDocumentType: app.documentType,
     identityNumber,
     dateOfBirth: app.dateOfBirth,
